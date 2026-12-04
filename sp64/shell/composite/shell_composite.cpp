@@ -576,6 +576,7 @@ static void TagsText(uint32_t bits, char* out, size_t n)
 // ===========================================================================
 // Render-thread state
 // ===========================================================================
+static __declspec(thread) int t_liveDisc;      // slot route: discovery on the game's own live objects (heap vtables allowed)
 static __declspec(thread) int t_inComposite;   // our own D3D calls pass through every hook untouched
 static __declspec(thread) int t_inPresent;
 static __declspec(thread) int t_inResize;      // ticket 0895: the vtable route's ResizeBuffers runs the inline detour nested
@@ -4041,7 +4042,7 @@ static void* volatile g_tr[H_COUNT][kVar];     // trampolines (the original func
 // first foreign module its jump chain lands in (at hook time: the hooker that was there first; at the check: the taker)
 // slot: NULL for an inline (MinHook) hook; else the vtable slot that is pointed at the detour (the slot route, hook_route)
 struct Target { void* addr; int id; int var; unsigned char orig[8]; bool enabled; bool queued; char mod[64]; bool lost; char foreign[64]; void** slot; };
-static Target g_tg[192];                       // issue 4752: 64 -> 128 (11 more methods, each on the immediate and deferred contexts); 4874: 160 (4 more)
+static Target g_tg[512];   // slot route: each of the game's deferred contexts carries its own vtable (19 slots each)                       // issue 4752: 64 -> 128 (11 more methods, each on the immediate and deferred contexts); 4874: 160 (4 more)
 static int g_nTg;
 static CRITICAL_SECTION g_hookLock;
 static bool g_swOn[SW_COUNT];
@@ -4196,15 +4197,21 @@ static bool HostIsArm64()
 	return f && f(GetCurrentProcess(), &proc, &native) && native == 0xAA64;   // IMAGE_FILE_MACHINE_ARM64
 }
 
-// One aligned pointer store into a (read-only) vtable slot.
-static bool SlotWrite(void** slot, void* value)
+// One aligned compare-and-swap on a vtable slot (a module's read-only data, or a context object's own vtable on the heap):
+// written only while it still holds `expect`, so a slot of a freed (and reused) context is never overwritten.
+static bool SlotWrite(void** slot, void* expect, void* value)
 {
+	MEMORY_BASIC_INFORMATION mi;
+	if (!VirtualQuery(slot, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) return false;
+	const bool rw = (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0;
 	DWORD old = 0;
-	if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
-	InterlockedExchangePointer((PVOID volatile*)slot, value);
+	if (!rw && !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
+	bool ok = false;
+	__try { ok = InterlockedCompareExchangePointer((PVOID volatile*)slot, value, expect) == expect; }
+	__except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
 	DWORD tmp;
-	VirtualProtect(slot, sizeof(void*), old, &tmp);
-	return true;
+	if (!rw) VirtualProtect(slot, sizeof(void*), old, &tmp);
+	return ok;
 }
 
 // Hook one method through its vtable slot (the slot route), or through the function the slot names (the inline route).
@@ -4216,13 +4223,36 @@ static bool HookSlot(int id, void** slot)
 	bool ok = false;
 	do
 	{
-		bool known = false;
-		for (int i = 0; i < g_nTg; ++i) if (g_tg[i].slot == slot) { known = true; break; }
-		if (known) { ok = true; break; }
+		Target* known = nullptr;
+		for (int i = 0; i < g_nTg; ++i) if (g_tg[i].slot == slot) { known = &g_tg[i]; break; }
+		if (known)
+		{
+			// a context freed and another made at the same address: its fresh vtable holds the original again: re-arm
+			void* now = *slot;
+			if (now != kDetours[known->id][known->var] && now == known->addr && known->id == id)
+			{
+				known->enabled = false; known->lost = false;
+				known->queued = g_swOn[kHookSw[id]];
+			}
+			ok = true; break;
+		}
 		void* addr = *slot;
-		char mod[64], smod[64]; HMODULE m = nullptr, sm = nullptr;
+		char mod[64], smod[64] = ""; HMODULE m = nullptr, sm = nullptr;
 		if (!addr || !ModuleOf(addr, mod, sizeof(mod), &m)) { Log("hook %s: slot %p holds %p, in no module - not hooked", kHookNames[id], slot, addr); break; }
-		if (!ModuleOf(slot, smod, sizeof(smod), &sm) || (_stricmp(smod, "d3d11.dll") && _stricmp(smod, "dxgi.dll")) ||
+		const bool slotInModule = ModuleOf(slot, smod, sizeof(smod), &sm);
+		// d3d11's contexts carry their own vtable inside the object (heap): allowed only on the game's live objects
+		// (t_liveDisc), never on the dummy device's, which are freed when discovery ends
+		const bool heapOk = !slotInModule && t_liveDisc;
+		if (!slotInModule && !heapOk)
+		{
+			static volatile LONG s_heapSkips;
+			if (InterlockedIncrement(&s_heapSkips) == 1)
+				Log("hook route slot: the dummy device's context vtables are on the heap (inside each context object): not hooked "
+				    "there; the game's own contexts are hooked at adoption and at their creation");
+			break;
+		}
+		if (heapOk) strcpy_s(smod, "heap");
+		if ((slotInModule && _stricmp(smod, "d3d11.dll") && _stricmp(smod, "dxgi.dll")) ||
 		    m == g_module || (_stricmp(mod, "d3d11.dll") && _stricmp(mod, "dxgi.dll")))
 		{
 			Log("hook %s: slot %p (%s) -> %p (%s): not a d3d11.dll/dxgi.dll vtable of d3d11.dll/dxgi.dll code - NOT hooked (a wrapper or "
@@ -4243,7 +4273,7 @@ static bool HookSlot(int id, void** slot)
 		g_nTg++;
 		t.queued = g_swOn[kHookSw[id]];
 		Log("hook %s var %d slot %p (%s+0x%X) -> %p (%s+0x%X) first bytes %02X %02X %02X %02X; switch hook_%s %s (slot route)",
-		    kHookNames[id], var, slot, smod, (unsigned)((char*)slot - (char*)sm), addr, mod, (unsigned)((char*)addr - (char*)m),
+		    kHookNames[id], var, slot, smod, (unsigned)(sm ? (char*)slot - (char*)sm : 0), addr, mod, (unsigned)((char*)addr - (char*)m),
 		    t.orig[0], t.orig[1], t.orig[2], t.orig[3], kSwNames[kHookSw[id]], t.queued ? "created, enable queued" : "created, disabled");
 		ok = true;
 	} while (0);
@@ -4264,7 +4294,7 @@ static void CommitHooks(const char* where)
 		Target& t = g_tg[i];
 		if (!t.queued || !t.slot) continue;
 		t.queued = false;
-		t.enabled = SlotWrite(t.slot, kDetours[t.id][t.var]);
+		t.enabled = SlotWrite(t.slot, t.addr, kDetours[t.id][t.var]);
 		if (!t.enabled) { sfail++; Log("hook %s var %d: the slot %p could not be written (error %lu)", kHookNames[t.id], t.var, t.slot, GetLastError()); }
 	}
 	if (n)
@@ -4296,7 +4326,7 @@ static void ApplySwitches(const Config& c)
 		changes++;
 		if (t.slot)
 		{
-			if (SlotWrite(t.slot, want ? kDetours[t.id][t.var] : t.addr))
+			if (SlotWrite(t.slot, want ? t.addr : kDetours[t.id][t.var], want ? kDetours[t.id][t.var] : t.addr))
 			{
 				t.enabled = want;
 				Log("hookstate %s var %d slot %p %s", kHookNames[t.id], t.var, t.slot, want ? "ENABLED" : "DISABLED");
@@ -4740,6 +4770,48 @@ static void DiscoverContext(ID3D11DeviceContext* c)
 	HookSlot(H_COPYSUB, &vt[VT_Context_CopySubresourceRegion]);
 }
 
+// Slot route: the game made its deferred contexts before this DLL loaded, and each carries its own vtable inside the object
+// (the interface pointer p has *p == p + 4 on Windows 11 26100 ARM64, 32-bit d3d11.dll). Find them: committed private
+// read-write memory holding a pointer to the next word followed by the 7 first entries (QueryInterface .. 
+// SetPrivateDataInterface, never hooked) of a deferred context of this device's class; GetDevice must name the device.
+static void ScanDeferredContexts(ID3D11Device* dev, void* const head[7])
+{
+	const int64_t t0 = Qpc();
+	int found = 0, candidates = 0;
+	size_t bytes = 0;
+	SYSTEM_INFO si; GetSystemInfo(&si);
+	char* p = (char*)si.lpMinimumApplicationAddress;
+	MEMORY_BASIC_INFORMATION mi;
+	while (p < (char*)si.lpMaximumApplicationAddress && VirtualQuery(p, &mi, sizeof(mi)))
+	{
+		char* next = (char*)mi.BaseAddress + mi.RegionSize;
+		if (mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && mi.Protect == PAGE_READWRITE)
+		{
+			bytes += mi.RegionSize;
+			__try
+			{
+				uintptr_t* a = (uintptr_t*)mi.BaseAddress;
+				const size_t n = mi.RegionSize / sizeof(uintptr_t);
+				for (size_t i = 0; i + 8 < n; ++i)
+				{
+					if (a[i] != (uintptr_t)&a[i + 1] || a[i + 1] != (uintptr_t)head[0]) continue;
+					if (memcmp(&a[i + 1], head, 7 * sizeof(void*))) continue;
+					++candidates;
+					ID3D11DeviceContext* c = (ID3D11DeviceContext*)&a[i];
+					ID3D11Device* cd = nullptr;
+					c->GetDevice(&cd);
+					if (cd == dev) { DiscoverContext(c); ++found; }
+					if (cd) cd->Release();
+				}
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+		}
+		p = next;
+	}
+	Log("hook route slot: scanned %.0f MB for the game's deferred contexts in %.1f ms: %d found on device %p (%d candidates)",
+	    bytes / 1048576.0, QpcToMs(Qpc() - t0), found, dev, candidates);
+}
+
 static void DiscoverDevice(ID3D11Device* d)
 {
 	HookSlot(H_CREATEDEF, &(*(void***)d)[VT_Device_CreateDeferredContext]);
@@ -4758,8 +4830,13 @@ static void DiscoverDevice(ID3D11Device* d)
 	int saved = t_inComposite; t_inComposite = 1;
 	HRESULT hr = d->CreateDeferredContext(0, &def);
 	t_inComposite = saved;
-	if (SUCCEEDED(hr) && def) { DiscoverContext(def); def->Release(); }
-	else Log("discovery: CreateDeferredContext on device %p failed 0x%08X (single-threaded device?)", d, hr);
+	if (!(SUCCEEDED(hr) && def)) { Log("discovery: CreateDeferredContext on device %p failed 0x%08X (single-threaded device?)", d, hr); return; }
+	if (!g_slotRoute) { DiscoverContext(def); def->Release(); return; }
+	// slot route: this context's own vtable dies with it; its first entries identify the game's deferred contexts
+	void* head[7];
+	memcpy(head, *(void***)def, sizeof(head));
+	def->Release();
+	if (t_liveDisc) ScanDeferredContexts(d, head);
 }
 
 static void DiscoverSwapChain(IDXGISwapChain* sc)
@@ -5298,8 +5375,10 @@ static bool AdoptTarget(IDXGISwapChain* sc, const char* how, LONG seq = 0)
 	Log("back buffer resource %p %ux%u fmt %u samples %u", g_bbRes, g_bbW, g_bbH, g_bbFormat, g_bbSamples);
 	// The host's own implementations (they depend on the device: feature level, flags) - hook any not seen yet.
 	t_inComposite = 1;
+	t_liveDisc = 1;   // slot route: the game's own objects (their contexts' vtables live inside them)
 	DiscoverSwapChain(sc);
 	DiscoverDevice(g_dev);
+	t_liveDisc = 0;
 	CommitHooks("adoption");
 	VtInstall(sc);                       // ticket 0895: the lead that a rewrite of dxgi's first bytes cannot take
 	OverlayScan("at adoption", false);   // ticket 0877: RTSS hooks in at the first Present at the latest
@@ -5865,7 +5944,9 @@ static void OnDeferredCreated(ID3D11DeviceContext* c)
 	if (r) memset(&r->cur, 0, sizeof(r->cur)); // a reused address: start clean
 	UnitFilter_OnStateReset(c);                // issue 4752: likewise the unit filter's tracked shaders
 	t_inComposite = 1;
+	t_liveDisc = 1;
 	DiscoverContext(c);
+	t_liveDisc = 0;
 	CommitHooks("CreateDeferredContext");
 	t_inComposite = 0;
 }
