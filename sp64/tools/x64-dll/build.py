@@ -845,7 +845,7 @@ def compile_one(env, base, src: Path, out: Path, cpp: str, pch_mode: str):
         # (an optimizer bug independent of FTimer's implementation). MSVC compiles this one file.
         flags = [a for a in base if a.startswith('/D') or a.startswith('/I')]
         msvc = ['/c', '/MD', '/O2', '/GS', '/EHsc', '/std:c++14', '/Zi', '/FS', '/Y-' ,
-                '/D_CRT_SECURE_NO_WARNINGS', '/D_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS', '/D_ITERATOR_DEBUG_LEVEL=0', '/D_HAS_ITERATOR_DEBUGGING=0', '/D_CONTAINER_DEBUG_LEVEL=0'] + flags
+                '/D_CRT_SECURE_NO_WARNINGS', '/D_SILENCE_ALL_CXX17_DEPRECATION_WARNINGS', '/D_ITERATOR_DEBUG_LEVEL=0', '/D_HAS_ITERATOR_DEBUGGING=0', '/D_MSVC_STL_HARDENING=0'] + flags
         cl = _pick_msvc_cl(env)
         if cl is None:
             return cpp, 1, 'MSVC cl.exe not found (no VCToolsInstallDir in the vcvars environment and no VS 2022 toolset installed)', 0.0, []

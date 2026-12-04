@@ -45,7 +45,7 @@ def _msvc_compile_one(env, args, source, obj):
         elif a.startswith('/D') or a.startswith('/I') or a in ('/MD', '/GS', '/EHsc', '/Zi', '/FS', '/W4'):
             keep.append(a)
     cmd = [MSVC_CL, '/c', '/MD', '/O2', '/GS', '/EHsc', '/std:c++14', '/Zi', '/FS', '/Y-', '/W3',
-           '/D_ITERATOR_DEBUG_LEVEL=0', '/D_HAS_ITERATOR_DEBUGGING=0', '/D_CONTAINER_DEBUG_LEVEL=0'] + keep
+           '/D_ITERATOR_DEBUG_LEVEL=0', '/D_HAS_ITERATOR_DEBUGGING=0', '/D_MSVC_STL_HARDENING=0'] + keep
     cmd += [str(source), f'/Fo{obj}']
     r = subprocess.run(cmd, env=env, capture_output=True, text=True, errors='replace', cwd=source.parent)
     return source, r.returncode, (r.stdout + r.stderr).strip()
