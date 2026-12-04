@@ -4263,7 +4263,8 @@ static bool HookSlot(int id, void** slot)
 		int var = -1, used = 0;
 		for (int i = 0; i < g_nTg; ++i)
 			if (g_tg[i].id == id) { used = std::max(used, g_tg[i].var + 1); if (g_tg[i].addr == addr) var = g_tg[i].var; }
-		if (var < 0) var = used;
+		if (var < 0) for (int v = 0; v < kVar; ++v) if (g_tr[id][v] == addr) { var = v; break; }   // claimed by RearmSlot
+		if (var < 0) { var = used; while (var < kVar && g_tr[id][var] && g_tr[id][var] != addr) var++; }
 		if (var >= kVar || g_nTg >= (int)_countof(g_tg)) { Log("hook %s: more than %d implementations - slot %p not hooked", kHookNames[id], kVar, slot); break; }
 		Target& t = g_tg[g_nTg];
 		t.addr = addr; t.id = id; t.var = var; t.enabled = false; t.lost = false; t.foreign[0] = 0; t.slot = slot;
@@ -4306,6 +4307,69 @@ static void CommitHooks(const char* where)
 	}
 	if (ns) Log("hooks committed (%s): %d vtable slots pointed at the detours, %d failed (slot route)", where, ns - sfail, sfail);
 	LeaveCriticalSection(&g_hookLock);
+}
+
+// The slot route on ARM64 (seen live, 2026-12-05): d3d11 rewrites some entries of a context's own vtable - ClearRenderTargetView,
+// ClearDepthStencilView, the Draw* family, UpdateSubresource, Copy* - with its implementation of the moment, about 2 s after
+// adoption and again as the context's state changes (OverlayTick: "its vtable slot ... no longer points at this DLL's
+// detour (now d3d11.dll+...)"). OMSetRenderTargets, FinishCommandList, ExecuteCommandList and the Set* entries stay. The
+// EXE's clears then never reached the detours: every list of a map frame was untagged for clears, nothing matched
+// clear_bb and the server ended the game (render-insertion). The two clear slots of the calling context are re-pointed
+// after the detours that still run while a list is recorded (OMSetRenderTargets, the clears, FinishCommandList,
+// ExecuteCommandList). A function d3d11 put there that is not a known trampoline takes a free variant (kVar).
+static volatile LONG g_rearmWrites, g_rearmNewVar, g_rearmRefused;
+static void RearmSlot(int id, void** slot)
+{
+	if (!g_swOn[kHookSw[id]]) return;
+	void* now = nullptr;
+	__try { now = *slot; }
+	__except (EXCEPTION_EXECUTE_HANDLER) { return; }
+	if (!now) return;
+	for (int v = 0; v < kVar; ++v) if (now == kDetours[id][v]) return;   // armed (the common case: two compares)
+	int var = -1;
+	for (int v = 0; v < kVar; ++v) if (g_tr[id][v] == now) { var = v; break; }
+	if (var < 0)
+	{
+		char mod[64]; HMODULE m = nullptr;
+		if (!ModuleOf(now, mod, sizeof(mod), &m) || _stricmp(mod, "d3d11.dll")) { InterlockedIncrement(&g_rearmRefused); return; }
+		EnterCriticalSection(&g_hookLock);
+		for (int v = 0; v < kVar && var < 0; ++v) if (g_tr[id][v] == now) var = v;
+		if (var < 0)
+		{
+			for (int v = 0; v < kVar; ++v)
+			{
+				bool taken = g_tr[id][v] != nullptr;
+				for (int i = 0; i < g_nTg && !taken; ++i) if (g_tg[i].id == id && g_tg[i].var == v) taken = true;
+				if (!taken) { g_tr[id][v] = now; var = v; break; }
+			}
+			if (var >= 0)
+			{
+				InterlockedIncrement(&g_rearmNewVar);
+				Log("hook route slot: %s var %d is d3d11's %p (%s+0x%X), put in a context's vtable by d3d11 itself: re-armed",
+				    kHookNames[id], var, now, mod, (unsigned)((char*)now - (char*)m));
+			}
+		}
+		LeaveCriticalSection(&g_hookLock);
+		if (var < 0) { InterlockedIncrement(&g_rearmRefused); return; }
+	}
+	bool ok = false;
+	__try { ok = InterlockedCompareExchangePointer((PVOID volatile*)slot, kDetours[id][var], now) == now; }
+	__except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+	if (ok && InterlockedIncrement(&g_rearmWrites) == 1)
+		Log("hook route slot: d3d11 rewrote a context's %s slot %p (now %p); re-armed: such slots are re-pointed at the detours while "
+		    "the context records (the count is on the overlay check's line)", kHookNames[id], slot, now);
+}
+
+static void RearmClears(ID3D11DeviceContext* c)
+{
+	if (!g_slotRoute || !c) return;
+	void** vt = nullptr;
+	__try { vt = *(void***)c; }
+	__except (EXCEPTION_EXECUTE_HANDLER) { return; }
+	if (!vt) return;
+	if ((char*)vt != (char*)c + sizeof(void*)) return;   // only a vtable inside the object (d3d11's contexts on this host)
+	RearmSlot(H_CLEAR_RTV, &vt[VT_Context_ClearRenderTargetView]);
+	RearmSlot(H_CLEAR_DSV, &vt[VT_Context_ClearDepthStencilView]);
 }
 
 // Apply the kill switches (and mode=off) to every hook: one MH_ApplyQueued, i.e. one thread freeze per change (inline);
@@ -4614,6 +4678,14 @@ static void OverlayTick(DWORD ms)
 	static LONG runs;
 	if (!g_mhOk) return;
 	OverlayScan("now", true);
+	{
+		static LONG lastW = 0, lastN = 0, lastR = 0;
+		const LONG w = g_rearmWrites, nv = g_rearmNewVar, rf = g_rearmRefused;
+		if (w != lastW || nv != lastN || rf != lastR)
+			Log("hook route slot: clear slots re-armed %ld times so far (+%ld), %ld new variants, %ld refused (not d3d11.dll code or no free variant)",
+			    w, w - lastW, nv, rf);
+		lastW = w; lastN = nv; lastR = rf;
+	}
 	// ticket 0895: the target's vtable copy (the lead that a rewrite of dxgi's first bytes cannot take)
 	void* vtNow = nullptr;
 	const int vt = VtState(&vtNow);
@@ -6147,6 +6219,7 @@ static void OnExecAfter(FrameList* f, const Tags& t)
 static void Do_ClearRTV(PFN_ClearRTV tr, ID3D11DeviceContext* c, ID3D11RenderTargetView* rtv, const FLOAT col[4])
 {
 	tr(c, rtv, col);
+	RearmClears(c);
 	if (t_inComposite) return;
 	__try { if (c == g_ctx) OnClear(rtv); else OnDefClear(c, rtv); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); InterlockedExchange(&g_disabled, 1); Log("EXCEPTION 0x%08X in ClearRenderTargetView hook - composite disabled", GetExceptionCode()); }
@@ -6155,6 +6228,7 @@ static void Do_ClearRTV(PFN_ClearRTV tr, ID3D11DeviceContext* c, ID3D11RenderTar
 static void Do_ClearDSV(PFN_ClearDSV tr, ID3D11DeviceContext* c, ID3D11DepthStencilView* dsv, UINT fl, FLOAT d, UINT8 s)
 {
 	tr(c, dsv, fl, d, s);
+	RearmClears(c);
 	if (t_inComposite || c == g_ctx) return;
 	__try { OnDefClearDsv(c, dsv, fl); if (g_cfg.depthProbe) DepthProbeClear(dsv, fl, d, s); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); InterlockedExchange(&g_disabled, 1); Log("EXCEPTION 0x%08X in ClearDepthStencilView hook - composite disabled", GetExceptionCode()); }
@@ -6163,6 +6237,7 @@ static void Do_ClearDSV(PFN_ClearDSV tr, ID3D11DeviceContext* c, ID3D11DepthSten
 static void Do_OMSet(PFN_OMSetRT tr, ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv)
 {
 	tr(c, n, rtvs, dsv);
+	RearmClears(c);
 	if (t_inComposite) return;
 	ExcAt at = {};
 	__try
@@ -6210,6 +6285,7 @@ static HRESULT Do_Finish(PFN_Finish tr, ID3D11DeviceContext* c, BOOL restore, ID
 		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); InterlockedExchange(&g_disabled, 1); Log("EXCEPTION 0x%08X in the depth probe (FinishCommandList) - composite disabled", GetExceptionCode()); }
 	}
 	HRESULT hr = tr(c, restore, out);
+	RearmClears(c);
 	if (!restore) UnitFilter_OnStateReset(c);   // issue 4752: the deferred context's state is now the default (no shaders)
 	if (SUCCEEDED(hr) && out && *out) UnitFilter_OnFinishList(c, *out);   // ticket 4874: the context's model records go with the list
 	if (t_inComposite || FAILED(hr) || !out || !*out) return hr;
@@ -6237,6 +6313,7 @@ static void Do_Exec(PFN_ExecCL tr, ID3D11DeviceContext* c, ID3D11CommandList* cl
 {
 	UnitFilter_OnExecuteList(c, cl);            // ticket 4874: the list's model records take their place in the frame (before it runs)
 	Do_ExecInner(tr, c, cl, restore);
+	RearmClears(c);
 	if (!restore) UnitFilter_OnStateReset(c);   // issue 4752: the context's state is now the default (no shaders)
 }
 
