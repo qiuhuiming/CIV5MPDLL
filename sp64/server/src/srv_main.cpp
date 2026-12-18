@@ -1,5 +1,5 @@
 // The x64 server, first slice (epic 1500): loads the x64 DLL with the real database layer, supplies the EXE's
-// services, creates a new game from a resolved spec and plays turns headless (AI only, autoplay).
+// services, creates a new game from a resolved spec and plays turns headless (autoplay or human orders).
 //
 // Sequence: research/sources/civ5-headless/engine-contract.md sections 3 (boot), 4-5 (pregame and new game), 6
 // (turn loop), 7 (autoplay), 8 (shutdown), as reproduced by the 32-bit host for a plain VP DLL
@@ -923,6 +923,135 @@ namespace
 		}
 	}
 
+	// A trusted direct-mode script submits one order at a time. Deliver after Lua returns,
+	// before the next Update, so callbacks can run and the next observation sees the result.
+	PlayerTypes s_eHuman = NO_PLAYER;
+	bool s_bOrdered = false, s_bEnded = false;
+	std::vector<std::pair<PlayerTypes, DiploUIStateTypes>> s_leaders;
+
+	// The DLL sets the pending request *after* its leader-message callback.
+	// Close information screens between Updates, never accept a deal by default.
+	bool FinishGreetings()
+	{
+		for(const auto& msg : s_leaders)
+		{
+			Report("PLAYER: leader %d, screen %d", (int)msg.first, (int)msg.second);
+			switch(msg.second)
+			{
+			case DIPLO_UI_STATE_DEFAULT_ROOT:
+			case DIPLO_UI_STATE_BLANK_DISCUSSION:
+			case DIPLO_UI_STATE_BLANK_DISCUSSION_RETURN_TO_ROOT:
+			case DIPLO_UI_STATE_AI_DECLARED_WAR:
+				break;
+			default:
+				return Fail("diplomatic response required, see PLAYER screen in server-report.txt");
+			}
+			ICvGame1* game = s_pContext->GetGame();
+			ICvPlayer1* player = game->GetPlayer(s_eHuman);
+			if(player)
+			{
+				player->ActiveDiplomacyRequestComplete();
+				player->Destroy();
+			}
+			game->Destroy();
+		}
+		s_leaders.clear();
+		return true;
+	}
+
+	int PlayerOrder(lua_State* L)
+	{
+		if(s_bOrdered)
+			return luaL_error(L, "one order per PlayerStep");
+		const char* kind = luaL_checkstring(L, 1);
+		if(!strcmp(kind, "end"))
+			s_bEnded = true;
+		else
+		{
+			const int id = luaL_checkint(L, 2);
+			if(!strcmp(kind, "mission"))
+				SrvEngine()->sendPushMission(id, (MissionTypes)luaL_checkint(L, 3),
+				                            luaL_optint(L, 4, -1), luaL_optint(L, 5, -1), 0, false);
+			else if(!strcmp(kind, "train") || !strcmp(kind, "construct"))
+				SrvEngine()->sendPushOrder(id, !strcmp(kind, "train") ? ORDER_TRAIN : ORDER_CONSTRUCT,
+				                          luaL_checkint(L, 3), false, false, false);
+			else if(!strcmp(kind, "research"))
+				SrvEngine()->sendResearch((TechTypes)id, 0, NO_PLAYER, false);
+			else if(!strcmp(kind, "free_tech"))
+				SrvEngine()->sendResearch((TechTypes)id, luaL_checkint(L, 3), NO_PLAYER, false);
+			else if(!strcmp(kind, "promote"))
+				SrvEngine()->sendDoCommand(id, COMMAND_PROMOTION, luaL_checkint(L, 3), -1, false);
+			else if(!strcmp(kind, "bombard"))
+				// Use the loaded DLL's TaskTypes. The interface headers include two extra specialist tasks.
+				SrvEngine()->sendDoTask(id, (TaskTypes)luaL_checkint(L, 5), luaL_checkint(L, 3), luaL_checkint(L, 4),
+				                       false, false, false, false);
+			else if(!strcmp(kind, "pantheon"))
+				SrvEngine()->SendFoundPantheon(s_eHuman, (BeliefTypes)id);
+			else if(!strcmp(kind, "policy") || !strcmp(kind, "branch"))
+				SrvEngine()->sendUpdatePolicies(!strcmp(kind, "policy"), id, true);
+			else
+				return luaL_error(L, "unknown player order: %s", kind);
+		}
+		s_bOrdered = true;
+		return 0;
+	}
+
+	int PlayerWait(lua_State*)
+	{
+		Sleep(25); // external controller polling, never on the core thread
+		return 0;
+	}
+
+	void PhasePlayer(void*)
+	{
+		ICvGame1* game = s_pContext->GetGame();
+		s_eHuman = game->GetActivePlayer();
+		game->SetPausePlayer(NO_PLAYER);
+		game->Destroy();
+		if(s_eHuman == NO_PLAYER)
+		{
+			Fail("no active human player");
+			return;
+		}
+		SrvWaitForPlayer(s_eHuman);
+		lua_register(LuaMain(), "PlayerOrder", PlayerOrder);
+		lua_register(LuaMain(), "PlayerWait", PlayerWait);
+		std::string err;
+		if(!LuaRunString("Game.SetOption('GAMEOPTION_QUICK_COMBAT', true); Game.SetOption('GAMEOPTION_QUICK_MOVEMENT', true)",
+		                 "=player options", &err) || !LuaRunFile(Cfg("player_script").c_str(), &err))
+		{
+			Fail(err.c_str());
+			return;
+		}
+		SrvNetDeliver();
+		Report("PLAYER: active player %d, manual orders", (int)s_eHuman);
+	}
+
+	bool PlayerStep()
+	{
+		ICvGame1* game = s_pContext->GetGame();
+		ICvPlayer1* p = game->GetPlayer(s_eHuman);
+		const bool human = p && p->IsAlive() && p->IsHuman() && game->GetActivePlayer() == s_eHuman;
+		const bool active = human && p->IsTurnActive();
+		if(p)
+			p->Destroy();
+		game->Destroy();
+		if(!human)
+			return Fail("active human player unavailable");
+		if(!active)
+			return true;
+		std::string err;
+		s_bOrdered = false;
+		if(!LuaRunString("PlayerStep()", "=player step", &err))
+			return Fail(err.c_str());
+		if(!s_bOrdered)
+			return Fail("PlayerStep returned without an order");
+		SrvNetDeliver();
+		if(s_bEnded)
+			SrvWaitForPlayer(NO_PLAYER);
+		return true;
+	}
+
 	void PhaseArm(void*)
 	{
 		ICvGame1* pGame = s_pContext->GetGame();
@@ -1001,18 +1130,37 @@ namespace
 		double tTurn = NowS();
 		long lTurnUpdates = 0;
 		const long lMaxUpdatesPerTurn = CfgInt("max_updates_per_turn", 2000);
-		const int nIdle = CfgInt("idle_updates", 10);
+		const int nIdle = s_eHuman == NO_PLAYER ? CfgInt("idle_updates", 10) : 0;
 		while(iTurn < s_iTargetTurn)
 		{
+			if(s_eHuman != NO_PLAYER && !s_bEnded && !PlayerStep())
+				break;
 			if(!OneUpdate())
 			{
 				Fail("exception in Update");
 				break;
 			}
+			if(!s_leaders.empty() && !FinishGreetings())
+				break;
 			++lTurnUpdates;
 			const int t = GameTurn();
+			if(t == iTurn && s_bEnded && SrvPlayerWaiting())
+			{
+				Report("PLAYER: reopened turn %d", iTurn);
+				s_bEnded = false;
+			}
 			if(t != iTurn)
 			{
+				if(s_eHuman != NO_PLAYER)
+				{
+					if(!s_bEnded)
+					{
+						Fail("turn advanced without the player's end order");
+						break;
+					}
+					Report("PLAYER: end turn %d", iTurn);
+					s_bEnded = false;
+				}
 				const double now = NowS();
 				fprintf(s_pTurns, "%d\t%.3f\t%ld\n", iTurn, now - tTurn, lTurnUpdates);
 				fflush(s_pTurns);
@@ -1114,6 +1262,11 @@ f:close()
 
 // Issue 2703: srv_guard writes its fail-closed line (a veto that failed on a later thread) here as well.
 static void GuardLogSink(const char* szLine) { SrvLog("%s", szLine); }
+
+void SrvLeaderMessage(PlayerTypes from, DiploUIStateTypes state)
+{
+	s_leaders.emplace_back(from, state);
+}
 
 int main(int argc, char** argv)
 {
@@ -1252,7 +1405,8 @@ int main(int argc, char** argv)
 		ok = Phase("lua probe", PhaseLuaFiles, &s_luaProbes);
 	const double tAutoplay = NowS();
 	if(ok && GameTurn() < s_iTargetTurn)
-		ok = Phase("arm autoplay", PhaseArm) && Phase("turn loop", PhaseTurnLoop);
+		ok = (Cfg("player_script").empty() ? Phase("arm autoplay", PhaseArm) : Phase("player", PhasePlayer))
+		     && Phase("turn loop", PhaseTurnLoop);
 	const double tLoop = NowS() - tAutoplay;
 	if(ok && !s_bFailed && !s_luaTests.empty())
 		Phase("lua test", PhaseLuaFiles, &s_luaTests);
@@ -1271,8 +1425,9 @@ int main(int argc, char** argv)
 	// the runners say "game over at turn N" instead of a failure).
 	const int iEndTurn = s_bGameOver ? s_iEndTurn : s_iTargetTurn;
 	const int iPlayed = iEndTurn - iStartTurn;
-	Report("result: %s; turns %d -> %d (%d played), autoplay %.1f s (%.3f s/turn), total %.1f s; peak working set %.0f MB; Lua errors %ld",
-	       s_bFailed ? "FAILED" : (s_bGameOver ? "game_over" : "passed"), iStartTurn, iEndTurn, iPlayed, tLoop,
+	Report("result: %s; turns %d -> %d (%d played), %s %.1f s (%.3f s/turn), total %.1f s; peak working set %.0f MB; Lua errors %ld",
+	       s_bFailed ? "FAILED" : (s_bGameOver ? "game_over" : "passed"), iStartTurn, iEndTurn, iPlayed,
+	       s_eHuman == NO_PLAYER ? "autoplay" : "player", tLoop,
 	       iPlayed > 0 ? tLoop / iPlayed : 0.0,
 	       NowS() - tStart, pmc.PeakWorkingSetSize / 1048576.0, LuaErrorCount());
 	Report("net loopback: queued %ld, delivered %ld, undelivered %ld (%s)", net.lQueued, net.lDelivered, net.lUndelivered,
