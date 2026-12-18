@@ -25,6 +25,7 @@
 #include <time.h>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <psapi.h>
 #include <delayimp.h>
 
@@ -649,7 +650,7 @@ namespace
 		const unsigned int uExeSeed = CfgUInt("exe_seed", CfgUInt("seed_map", 0));
 		const int nMajors = CfgInt("majors", 4);
 		const int nMajorSlots = SrvMajorCivs();	// issue 4253: the DLL's MAX_MAJOR_CIVS, read in the database phase
-		if(nMajors > nMajorSlots)
+		if(nMajors < 1 || nMajors > nMajorSlots)
 		{
 			char sz[256];
 			sprintf_s(sz, "majors=%d in server.cfg, but this DLL has %d major slots (Defines MAX_MAJOR_CIVS; issue 4253)",
@@ -674,6 +675,9 @@ namespace
 		p->setCivilizationDescription((PlayerTypes)0, CvString(""));
 		p->setCivilizationShortDescription((PlayerTypes)0, CvString(""));
 		p->setCivilizationAdjective((PlayerTypes)0, CvString(""));
+		// setWorldSize resets computer slots. Apply explicit civilizations and teams afterwards.
+		p->setRandomWorldSize(false);
+		p->setWorldSize((WorldSizeTypes)CfgInt("world_size", 1));
 		for(int i = 0; i < nMajorSlots; ++i)
 		{
 			char k[32];
@@ -682,8 +686,6 @@ namespace
 			sprintf_s(k, "slot%d_team", i);
 			p->setTeamType((PlayerTypes)i, (TeamTypes)CfgInt(k, i));
 		}
-		p->setRandomWorldSize(false);
-		p->setWorldSize((WorldSizeTypes)CfgInt("world_size", 1));
 		p->setNumMinorCivs(CfgInt("city_states", 8));
 		p->setLoadWBScenario(false);
 		p->setRandomMapScript(false);
@@ -736,6 +738,117 @@ namespace
 		return iLeader;
 	}
 
+	// Vanilla's EXE fills these slots before InitPlayers. In MPDLL closeInactiveSlots()
+	// only closes open slots. Waiting for the core's civilization fallback leaves the
+	// leader (and therefore the AI's personality weights) unset.
+	bool FillRandomSlots(ICvPreGame1* p, ICvRandom1* rng)
+	{
+		const int majors = SrvMajorCivs();
+		std::vector<int> humanPool, aiPool;
+		for(int id = 0; id < s_pContext->GetNumCivilizationInfos(); ++id)
+		{
+			ICvCivilizationInfo1* info = s_pContext->GetCivilizationInfo((CivilizationTypes)id);
+			if(!info)
+				continue;
+			const bool human = info->IsPlayable(), ai = info->IsAIPlayable();
+			info->Destroy();
+			if((!human && !ai) || LeaderOfCiv(id) < 0)
+				continue;
+			if(human)
+				humanPool.push_back(id);
+			if(ai)
+				aiPool.push_back(id);
+		}
+
+		// Reserve every explicit pick, including ones after a random slot.
+		for(int i = 0; i < majors; ++i)
+		{
+			const PlayerTypes slot = (PlayerTypes)i;
+			if(p->slotStatus(slot) == SS_TAKEN || p->slotStatus(slot) == SS_COMPUTER)
+			{
+				const int id = p->civilization(slot);
+				humanPool.erase(std::remove(humanPool.begin(), humanPool.end(), id), humanPool.end());
+				aiPool.erase(std::remove(aiPool.begin(), aiPool.end(), id), aiPool.end());
+			}
+		}
+		for(int i = 0; i < majors; ++i)
+		{
+			const PlayerTypes slot = (PlayerTypes)i;
+			const SlotStatus status = p->slotStatus(slot);
+			if((status != SS_TAKEN && status != SS_COMPUTER) || p->civilization(slot) != NO_CIVILIZATION)
+				continue;
+			std::vector<int>& pool = status == SS_TAKEN ? humanPool : aiPool;
+			if(pool.empty())
+				return Fail("not enough distinct playable civilizations with leaders for random slots");
+			const int id = pool[rng->Get((unsigned short)pool.size(), "Headless civilization")];
+			p->setCivilization(slot, (CivilizationTypes)id);
+			aiPool.erase(std::remove(aiPool.begin(), aiPool.end(), id), aiPool.end());
+		}
+
+		int count = p->numMinorCivs();
+		if(count < 0)
+		{
+			ICvWorldInfo1* world = p->GetWorldInfo();
+			if(!world)
+				return Fail("cannot determine the default city-state count");
+			count = world->GetDefaultMinorCivs();
+			world->Destroy();
+		}
+		if(count < 0 || count > MAX_CIV_PLAYERS - majors)
+			return Fail("city-state count exceeds the DLL's minor slots");
+		if(!count)
+			return true;
+
+		// Both supported DLLs read the separate pregame minor-type array starting
+		// at 22 (see CvGame::InitPlayers). Actual player IDs start at SrvMajorCivs().
+		const int first = majors == 43 ? 22 : majors;
+		std::vector<int> pool;
+		for(int id = 0; id < s_pContext->GetNumMinorCivInfos(); ++id)
+		{
+			ICvMinorCivInfo1* info = s_pContext->GetMinorCivInfo((MinorCivTypes)id);
+			if(!info)
+				continue; // IDs can have holes, including ID zero.
+			info->Destroy();
+			pool.push_back(id);
+		}
+		for(int i = 0; i < count; ++i)
+		{
+			const int id = p->minorCivType((PlayerTypes)(first + i));
+			pool.erase(std::remove(pool.begin(), pool.end(), id), pool.end());
+		}
+		// SP can still override these defaults with its explicit choices in Init2.
+		for(int i = 0; i < count; ++i)
+		{
+			const PlayerTypes slot = (PlayerTypes)(first + i);
+			if(p->minorCivType(slot) != NO_MINORCIV)
+				continue;
+			if(pool.empty())
+				return Fail("not enough distinct city-state types for the requested count");
+			const int pick = rng->Get((unsigned short)pool.size(), "Headless city-state");
+			p->setMinorCivType(slot, (MinorCivTypes)pool[pick]);
+			pool.erase(pool.begin() + pick);
+		}
+		return true;
+	}
+
+	bool ResolveRoster(ICvPreGame1* p)
+	{
+		// Keep selection reproducible without advancing the map or sync RNG.
+		const unsigned int handle = s_pContext->CreateRandomNumberGenerator();
+		ICvRandom1* rng = s_pContext->GetRandomNumberGenerator(handle);
+		bool ok = false;
+		if(rng)
+		{
+			rng->Init(CfgUInt("seed_map", 0));
+			ok = FillRandomSlots(p, rng);
+			rng->Destroy();
+		}
+		else
+			Fail("cannot create the pregame random number generator");
+		s_pContext->DestroyRandomNumberGenerator(handle);
+		return ok;
+	}
+
 	void PhaseStart(void*)
 	{
 		ICvPreGame1* p = PreGame();
@@ -761,8 +874,13 @@ namespace
 		s_pDbUtil->CacheGameDatabaseData();
 		p->setMapRandomSeed(CfgUInt("seed_map", 0));
 		p->setSyncRandomSeed(CfgUInt("seed_sync", 0));
-		p->closeInactiveSlots();	// VP chooses random civs and city-states here, from the map seed
+		p->closeInactiveSlots();
 		SrvNetDeliver();
+		if(!ResolveRoster(p))
+		{
+			p->Destroy();
+			return;
+		}
 		ICvGame1* pGame = s_pContext->GetGame();
 		pGame->Init((HandicapTypes)CfgInt("handicap", 5));
 		pGame->Destroy();
@@ -776,6 +894,14 @@ namespace
 			{
 				const int iCiv = p->civilization((PlayerTypes)i);
 				const int iLeader = LeaderOfCiv(iCiv);
+				if(iLeader < 0)
+				{
+					char msg[96];
+					sprintf_s(msg, "no leader for civilization %d in slot %d", iCiv, i);
+					p->Destroy();
+					Fail(msg);
+					return;
+				}
 				p->setLeaderHead((PlayerTypes)i, (LeaderHeadTypes)iLeader);
 				Report("slot %2d: status %d civ %d leader %d", i, (int)s, iCiv, iLeader);
 			}

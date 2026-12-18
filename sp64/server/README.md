@@ -73,6 +73,21 @@ its provenance. A standalone server build may have copied an older core from its
   already contains the SQL/XML changes. The runner does not activate MODS, execute InGameUIAddin scripts
   automatically, or exercise proxy IPC, UI and rendering. Use an integration test for those paths.
 
+## New-game rosters
+
+For a new game the server applies world size before assigning civilizations and teams. Leave a slot
+unspecified or use `"civ": "random"` to draw a playable civilization with a matching leader. Random
+draws exclude explicit picks and other draws. City-states come from the available minor civilizations,
+skipping gaps in their IDs. Set `cityStates` to zero to disable them or omit it for the map size default.
+SP's city-state selection options still apply during core initialization.
+
+The selection uses its own DLL random generator seeded by `seeds.map`. With the same database, core,
+settings and seeds, fresh runs reproduce the roster. Old new-game baselines can change. Loading a save
+keeps its existing players, including any missing leaders from older runs.
+
+Run `python sp64/server/tests/core/run_roster.py @common` with the SP v11 database to check random
+draws, leader assignments, fixed slots, teams, and city-state counts on Small Pangaea.
+
 ## Controlling a human slot without the client
 
 Build the server from this tree. Use the same `$common` paths as the regression tests above.
