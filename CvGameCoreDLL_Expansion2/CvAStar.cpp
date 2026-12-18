@@ -222,7 +222,7 @@ void CvAStar::Initialize(int iColumns, int iRows, bool bWrapX, bool bWrapY, CvAP
 
 //	--------------------------------------------------------------------------------
 /// Generates a path from iXstart,iYstart to iXdest,iYdest
-bool CvAStar::GeneratePath(int iXstart, int iYstart, int iXdest, int iYdest, int iInfo, bool bReuse)
+bool CvAStar::GeneratePath(int iXstart, int iYstart, int iXdest, int iYdest, int iInfo, bool bReuse, int iUnitTurnLimit)
 {
 	CvAStarNode* temp;
 	int retval;
@@ -330,11 +330,22 @@ bool CvAStar::GeneratePath(int iXstart, int iYstart, int iXdest, int iYdest, int
 		}
 	}
 
+	// The heap orders by cost, not arrival turn. Keep the original expansion and
+	// relaxation order until no open state can produce an in-budget arrival.
+	unsigned int iSteps = 0;
 	retval = 0;
 
 	while(retval == 0)
 	{
 		retval = Step();
+		// Amortize the frontier check. Checking late only costs extra expansions.
+		if(iUnitTurnLimit != MAX_INT && retval == 0 && (++iSteps % 16) == 0 &&
+			!m_vOpenHeap.empty() && !HasOpenUnitMove(iUnitTurnLimit))
+		{
+			m_pBest = NULL;
+			ForceReset(); // A later unrestricted query must not reuse the partial tree.
+			retval = -1;
+		}
 	}
 
 	if(retval == -1)
@@ -348,6 +359,25 @@ bool CvAStar::GeneratePath(int iXstart, int iYstart, int iXdest, int iYdest, int
 	if (udUninitializeFunc)
 		udUninitializeFunc(m_pData, this);
 	return true;
+}
+
+//	--------------------------------------------------------------------------------
+// PathAdd starts on turn one. With no moves left, every child starts a new
+// turn. Limit zero requires movement left on arrival. For positive limits an
+// already queued destination can still succeed with its last move spent.
+bool CvAStar::HasOpenUnitMove(int iTurnLimit) const
+{
+	const int iLastTurn = std::max(1, iTurnLimit);
+	for(uint i = 0; i < m_vOpenHeap.size(); ++i)
+	{
+		const CvAStarNode* pNode = m_vOpenHeap[i];
+		if(pNode->m_iData2 < iLastTurn)
+			return true;
+		if(pNode->m_iData2 == iLastTurn && (pNode->m_iData1 > 0 ||
+			(iTurnLimit > 0 && pNode->m_iX == m_iXdest && pNode->m_iY == m_iYdest)))
+			return true;
+	}
+	return false;
 }
 
 //	--------------------------------------------------------------------------------
@@ -3479,43 +3509,47 @@ int TacticalAnalysisMapPathValid(CvAStarNode* parent, CvAStarNode* node, int dat
 		eUnitTeam = GC.getGame().getActiveTeam();
 	}
 
-	CvTeam& kUnitTeam = GET_TEAM(eUnitTeam);
-
 	CvTacticalAnalysisMap* pTAMap = GC.getGame().GetTacticalAnalysisMap();
 	FAssert(pTAMap != NULL);
-	CvTacticalAnalysisCell* pToPlotCell = pTAMap->GetCell(pToPlot->GetPlotIndex());
-	FAssert(pToPlotCell != NULL);
 
-	// Cache the data for the node
+	// Cache only the destination attributes that stay fixed during this GeneratePath call.
 	CvPathNodeCacheData& kToNodeCacheData = node->m_kCostCacheData;
-	kToNodeCacheData.bPlotVisibleToTeam = pToPlotCell->IsVisible();
-	kToNodeCacheData.iNumFriendlyUnitsOfType = pToPlot->getNumFriendlyUnitsOfType(pUnit);
-#if defined(MOD_GLOBAL_STACKING_RULES)
-	kToNodeCacheData.iUnitPlotLimit = pToPlot->getUnitLimit();
-#endif
-	kToNodeCacheData.bIsMountain = pToPlot->isMountain();
-#ifdef MOD_TRAITS_CAN_FOUND_MOUNTAIN_CITY
-	kToNodeCacheData.bIsCity = pToPlot->isCity();
-#endif
-	kToNodeCacheData.bIsWater = pToPlotCell->IsWater();
-#if defined(MOD_PATHFINDER_TERRAFIRMA)
-	kToNodeCacheData.bIsTerraFirma = pToPlotCell->IsTerraFirma();
-#endif
-	kToNodeCacheData.bCanEnterTerrain = pUnit->canEnterTerrain(*pToPlot, CvUnit::MOVEFLAG_PRETEND_CORRECT_EMBARK_STATE);
-	kToNodeCacheData.bIsRevealedToTeam = pToPlotCell->IsRevealed();
-	kToNodeCacheData.bContainsOtherFriendlyTeamCity = false;
-	if(pToPlotCell->IsCity())
+	if(kToNodeCacheData.iGenerationID != finder->GetCurrentGenerationID())
 	{
-		CvCity* pCity = pToPlot->getPlotCity();
-		if(pCity)
+		CvTeam& kUnitTeam = GET_TEAM(eUnitTeam);
+		CvTacticalAnalysisCell* pToPlotCell = pTAMap->GetCell(pToPlot->GetPlotIndex());
+		FAssert(pToPlotCell != NULL);
+
+		kToNodeCacheData.bPlotVisibleToTeam = pToPlotCell->IsVisible();
+		kToNodeCacheData.iNumFriendlyUnitsOfType = pToPlot->getNumFriendlyUnitsOfType(pUnit);
+#if defined(MOD_GLOBAL_STACKING_RULES)
+		kToNodeCacheData.iUnitPlotLimit = pToPlot->getUnitLimit();
+#endif
+		kToNodeCacheData.bIsMountain = pToPlot->isMountain();
+#ifdef MOD_TRAITS_CAN_FOUND_MOUNTAIN_CITY
+		kToNodeCacheData.bIsCity = pToPlot->isCity();
+#endif
+		kToNodeCacheData.bIsWater = pToPlotCell->IsWater();
+#if defined(MOD_PATHFINDER_TERRAFIRMA)
+		kToNodeCacheData.bIsTerraFirma = pToPlotCell->IsTerraFirma();
+#endif
+		kToNodeCacheData.bCanEnterTerrain = pUnit->canEnterTerrain(*pToPlot, CvUnit::MOVEFLAG_PRETEND_CORRECT_EMBARK_STATE);
+		kToNodeCacheData.bIsRevealedToTeam = pToPlotCell->IsRevealed();
+		kToNodeCacheData.bContainsOtherFriendlyTeamCity = false;
+		if(pToPlotCell->IsCity())
 		{
-			if(unit_owner != pCity->getOwner() && !kUnitTeam.isAtWar(pCity->getTeam()))
-				kToNodeCacheData.bContainsOtherFriendlyTeamCity = true;
+			CvCity* pCity = pToPlot->getPlotCity();
+			if(pCity)
+			{
+				if(unit_owner != pCity->getOwner() && !kUnitTeam.isAtWar(pCity->getTeam()))
+					kToNodeCacheData.bContainsOtherFriendlyTeamCity = true;
+			}
 		}
+		kToNodeCacheData.bContainsEnemyCity = pToPlotCell->IsEnemyCity();
+		kToNodeCacheData.bContainsVisibleEnemy = pToPlotCell->GetEnemyMilitaryUnit() != NULL;
+		kToNodeCacheData.bContainsVisibleEnemyDefender = pToPlot->getBestDefender(NO_PLAYER, unit_owner, pUnit).pointer() != NULL;
+		kToNodeCacheData.iGenerationID = finder->GetCurrentGenerationID();
 	}
-	kToNodeCacheData.bContainsEnemyCity = pToPlotCell->IsEnemyCity();
-	kToNodeCacheData.bContainsVisibleEnemy = pToPlotCell->GetEnemyMilitaryUnit() != NULL;
-	kToNodeCacheData.bContainsVisibleEnemyDefender = pToPlot->getBestDefender(NO_PLAYER, unit_owner, pUnit).pointer() != NULL;
 
 	// If this is the first node in the path, it is always valid (starting location)
 	if (parent == NULL)
@@ -3906,8 +3940,8 @@ bool CanReachInXTurns(UnitHandle pUnit, CvPlot* pTarget, int iTurns, bool bIgnor
 	// Distance not too far, now use pathfinder
 	else
 	{
-		// The caller only compares the result with iTurns, so the search can be bounded.
-		int iTurnsCalculated = TurnsToReachTarget(pUnit, pTarget, false /*bReusePaths*/, bIgnoreUnits, false /*bIgnoreStacking*/, iTurns);
+		// Some callers compare the returned turn count with a second, longer deadline.
+		int iTurnsCalculated = TurnsToReachTarget(pUnit, pTarget, false /*bReusePaths*/, bIgnoreUnits, false /*bIgnoreStacking*/, piTurns ? MAX_INT : iTurns);
 		if (piTurns)
 			*piTurns = iTurnsCalculated;
 		return (iTurnsCalculated <= iTurns);
@@ -3968,7 +4002,8 @@ int TurnsToReachTarget(UnitHandle pUnit, CvPlot* pTarget, bool bReusePaths, bool
 			bool bSuccess;
 
 			GC.GetTacticalAnalysisMapFinder().SetData(pUnit.pointer());
-			bSuccess = GC.GetTacticalAnalysisMapFinder().GeneratePath(pUnit->getX(), pUnit->getY(), pTarget->getX(), pTarget->getY(), iFlags, bReusePaths);
+			bSuccess = GC.GetTacticalAnalysisMapFinder().GeneratePath(pUnit->getX(), pUnit->getY(), pTarget->getX(), pTarget->getY(), iFlags, bReusePaths,
+				bReusePaths || iTargetTurns < 0 ? MAX_INT : iTargetTurns);
 			if(bSuccess)
 			{
 				pNode = GC.GetTacticalAnalysisMapFinder().GetLastNode();
