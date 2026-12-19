@@ -18,6 +18,13 @@ local modules = {
 }
 local env = setmetatable({}, { __index = _G })
 env._G = env
+-- Meritocracy displays a floating reward after granting science and culture.
+-- Keep these display-only fallbacks inside the SP fixture.
+env.Vector2 = Vector2 or function(x, y) return {x = x, y = y} end
+env.ToHexFromGrid = ToHexFromGrid or function(v) return env.Vector2(v.x - math.floor(v.y / 2), v.y) end
+env.HexToWorld = HexToWorld or function(hex) return hex end
+local function noDisplay() end
+env.Events = setmetatable({AddPopupTextEvent = noDisplay, GameplayFX = noDisplay}, {__index = Events or {}})
 -- The DLL exposes CvPreGame::GetGameOption as Game.GetCustomOption.
 env.PreGame = PreGame or { GetGameOption = Game.GetCustomOption }
 local function loadRule(relative)

@@ -85,7 +85,15 @@ local function verify(order, state)
     elseif kind == "move" or kind == "skip" then
         local u = p:GetUnitByID(order.id)
         if kind == "skip" then return u and not u:IsReadyToMove() end
-        return u and u:GetX() == order.x and u:GetY() == order.y
+        if u and not u:IsDelayedDeath() then
+            return u:GetX() == order.x and u:GetY() == order.y
+        end
+        -- A ruins upgrade can replace the moving unit. A pre-existing stack mate
+        -- on the destination is not evidence that the move succeeded.
+        for _, v in ipairs(state.units) do
+            if v.x == order.x and v.y == order.y and not order.previousIDs[v.id] then return true end
+        end
+        return false
     elseif kind == "train" or kind == "construct" then
         local city = p:GetCityByID(order.id)
         return city and (kind == "train" and city:GetProductionUnit() or city:GetProductionBuilding()) == order.item
@@ -124,6 +132,10 @@ return function(mode)
         end
         write("orders.jsonl", json({seq = seq, turn = s.turn, player = s.player, human = s.human,
               autoplay = s.autoplay, choice = i, order = order}), "ab")
+        if kind == "move" then
+            order.previousIDs = {}
+            for _, u in ipairs(s.units) do order.previousIDs[u.id] = true end
+        end
         if missions[kind] then
             local move = kind == "move" or kind == "attack" or kind == "shoot"
             PlayerOrder("mission", order.id, missions[kind], move and order.x or order.item or -1, move and order.y or -1)

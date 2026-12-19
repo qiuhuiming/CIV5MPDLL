@@ -1153,7 +1153,7 @@ namespace
 		Report("PLAYER: active player %d, manual orders", (int)s_eHuman);
 	}
 
-	bool PlayerStep()
+	bool PlayerStep(int iTurn, int& lastEndTurn)
 	{
 		ICvGame1* game = s_pContext->GetGame();
 		ICvPlayer1* p = game->GetPlayer(s_eHuman);
@@ -1172,6 +1172,9 @@ namespace
 			return Fail(err.c_str());
 		if(!s_bOrdered)
 			return Fail("PlayerStep returned without an order");
+		// A late waiting notification can reopen the UI while the human is inactive.
+		// Only a new player order supersedes the explicit end for this turn.
+		lastEndTurn = s_bEnded ? iTurn : -1;
 		SrvNetDeliver();
 		if(s_bEnded)
 			SrvWaitForPlayer(NO_PLAYER);
@@ -1253,13 +1256,14 @@ namespace
 		s_hDone = CreateEventA(NULL, FALSE, FALSE, NULL);
 		HANDLE hThread = CreateThread(NULL, 64 * 1024 * 1024, CoreThread, NULL, 0, NULL);
 		int iTurn = GameTurn();
+		int lastEndTurn = -1;
 		double tTurn = NowS();
 		long lTurnUpdates = 0;
 		const long lMaxUpdatesPerTurn = CfgInt("max_updates_per_turn", 2000);
 		const int nIdle = s_eHuman == NO_PLAYER ? CfgInt("idle_updates", 10) : 0;
 		while(iTurn < s_iTargetTurn)
 		{
-			if(s_eHuman != NO_PLAYER && !s_bEnded && !PlayerStep())
+			if(s_eHuman != NO_PLAYER && !s_bEnded && !PlayerStep(iTurn, lastEndTurn))
 				break;
 			if(!OneUpdate())
 			{
@@ -1279,7 +1283,7 @@ namespace
 			{
 				if(s_eHuman != NO_PLAYER)
 				{
-					if(!s_bEnded)
+					if(lastEndTurn != iTurn)
 					{
 						Fail("turn advanced without the player's end order");
 						break;
