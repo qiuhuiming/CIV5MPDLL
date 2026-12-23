@@ -1099,6 +1099,9 @@ public:
 	void ChangeHeavyChargeCollateralPercent(int iChange);
 
 	int GetOutsideFriendlyLandsInflictDamageChange() const;
+	int GetOutsideFriendlyLandsInflictDamageBonusFromPromotions() const;
+	int GetFortifyTurnsInflictDamageChange() const;
+	int GetBuildingInflictDamageFromPromotions() const;
 	void ChangeOutsideFriendlyLandsInflictDamageChange(int iChange);
 
 	int getAmphibCount() const;
@@ -1533,6 +1536,8 @@ public:
 	// Arbitrary Script Data
 	std::string getScriptData() const;
 	void setScriptData(std::string szNewValue);
+	std::string getPromotionRankState() const;
+	void setPromotionRankState(const std::string& szNewValue);
 	int getScenarioData() const;
 	void setScenarioData(int iNewValue);
 
@@ -2815,6 +2820,10 @@ protected:
 private:
 
 	mutable MissionQueue m_missionQueue;
+
+	// Serialized promotion-rank state (ladder point totals); appended to the sync archive
+	// so older saves load with an empty value and trigger lazy migration.
+	FAutoVariable<CvString, CvUnit> m_strPromotionRankState;
 };
 
 FDataStream& operator<<(FDataStream&, const CvUnit&);

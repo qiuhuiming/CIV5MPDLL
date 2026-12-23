@@ -8,6 +8,8 @@
 #include "CvGameCoreDLLPCH.h"
 #include "CvCityStateUAClasses.h"
 #include "CvMinorCivAI.h"
+#include "CvTraitEffects.h"
+#include "CvPlayerChronicle.h"
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
 #include "CvInternalGameCoreUtils.h"
@@ -5328,6 +5330,7 @@ void CvMinorCivAI::DoCompletedQuestsForPlayer(PlayerTypes ePlayer, QuestTypes eS
 					}
 #endif
 					eMajor.GetDiplomacyAI()->LogMinorCivQuestFinished(GetPlayer()->GetID(), iOldFriendshipTimes100, iNewFriendshipTimes100, itr_quest->GetType());
+					TraitEffects::OnMinorQuestCompleted(ePlayer, GetPlayer()->GetID());
 				}
 			}
 		}
@@ -8711,6 +8714,7 @@ int CvMinorCivAI::GetFriendshipChangePerTurnTimes100(PlayerTypes ePlayer)
 		if (kPlayer.isGoldenAge())
 		{
 			iShift += kPlayer.GetPlayerTraits()->GetGoldenAgeMinorPerTurnInfluence();
+			iShift += TraitEffects::GetGoldenAgeMinorPerTurnInfluencePerEra(kPlayer) * (int)kPlayer.GetCurrentEra();
 		}
 
 		// Social Policies: per-turn influence while the city-state follows the player's founded religion
@@ -9269,6 +9273,10 @@ void CvMinorCivAI::SetAlly(PlayerTypes eNewAlly)
 
 		bool bResult;
 		LuaSupport::CallHook(pkScriptSystem, "SetAlly", args.get(), bResult);
+	}
+	if (eNewAlly != NO_PLAYER && eNewAlly != eOldAlly)
+	{
+		PlayerChronicle::OnAllianceChanged(GET_PLAYER(eNewAlly), m_pPlayer->GetID(), eOldAlly, eNewAlly);
 	}
 }
 
@@ -10325,6 +10333,46 @@ void CvMinorCivAI::SetPendingGiftUnit(PlayerTypes eMajor, UnitTypes eUnit)
 		m_aePendingGiftUnit[eMajor] = eUnit;
 		GC.GetEngineUserInterface()->setDirty(GameData_DIRTY_BIT, true);
 	}
+}
+
+// Read-only precheck for the aid-point reroll: can this city-state hand this major at least one
+// valid personal quest type other than the ones it currently holds? The AI calls this before
+// offering a reroll so a city-state with no eligible replacement is left alone for the turn.
+bool CvMinorCivAI::CanRerollPersonalQuestsForPlayer(PlayerTypes eMajor)
+{
+	if(eMajor < 0 || eMajor >= MAX_MAJOR_CIVS) return false;
+	if(!GetPlayer()->isAlive() || !IsHasMetPlayer(eMajor)) return false;
+
+	std::vector<QuestTypes> veExclude;
+	for(uint iQuestLoop = 0; iQuestLoop < m_QuestsGiven[eMajor].size(); iQuestLoop++)
+	{
+		const QuestTypes eQuest = m_QuestsGiven[eMajor][iQuestLoop].GetType();
+		if(IsPersonalQuest(eQuest))
+			veExclude.push_back(eQuest);
+	}
+
+	for(int iQuestLoop = 0; iQuestLoop < GC.getNumQuestInfos(); iQuestLoop++)
+	{
+		const QuestTypes eQuest = (QuestTypes)iQuestLoop;
+		if(!IsPersonalQuest(eQuest))
+			continue;
+		if(!IsValidQuestForPlayer(eMajor, eQuest))
+			continue;
+
+		bool bExcluded = false;
+		for(uint iExcludeLoop = 0; iExcludeLoop < veExclude.size(); iExcludeLoop++)
+		{
+			if(veExclude[iExcludeLoop] == eQuest)
+			{
+				bExcluded = true;
+				break;
+			}
+		}
+		if(!bExcluded && GetPersonalityQuestBias(eQuest) > 0)
+			return true;
+	}
+
+	return false;
 }
 
 // Economic Aid point spending (Super Power V11): reroll this major's personal quests.
@@ -13474,6 +13522,13 @@ void CvMinorCivAI::SetTurnLastAidPointDenounce(PlayerTypes eTarget, int iTurn)
 	if(eTarget < 0 || eTarget >= MAX_MAJOR_CIVS) return;
 
 	m_aiTurnLastAidPointDenounce[eTarget] = iTurn;
+}
+
+int CvMinorCivAI::GetTurnLastAidPointDenounce(PlayerTypes eTarget) const
+{
+	if(eTarget < 0 || eTarget >= MAX_MAJOR_CIVS)
+		return -1;
+	return m_aiTurnLastAidPointDenounce[eTarget];
 }
 
 /// Has this city-state been made to denounce eTarget too recently to do it again?

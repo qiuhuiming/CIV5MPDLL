@@ -9,6 +9,8 @@
 #include "CvGameCoreDLLPCH.h"
 #include "CvUnit.h"
 #include "CvUnitCombat.h"
+#include "CvPromotionRank.h"
+#include "CvUnitPromotionEffects.h"
 #include "CvUnitMission.h"
 #include "CvGameCoreUtils.h"
 #include "ICvDLLUserInterface.h"
@@ -743,7 +745,9 @@ void CvUnitCombat::ResolveMeleeCombat(const CvCombatInfo& kCombatInfo, uint uiPa
 		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bDefenderDead);
 	}
 
+	PromotionRank::OnBattleResolved(kCombatInfo, bAttackerDead, bDefenderDead || kCombatInfo.getDefenderCaptured());
 	BATTLE_FINISHED(kCombatInfo.getDefenderCaptured());
+	UnitPromotionEffects::OnBattleResolved(kCombatInfo, BATTLE_TYPE_MELEE);
 	DoNewBattleEffects(kCombatInfo, iAttackerDamageInflicted);
 }
 
@@ -1426,7 +1430,9 @@ void CvUnitCombat::ResolveRangedUnitVsCombat(const CvCombatInfo& kCombatInfo, ui
 		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bTargetDied);
 	}
 	
+	PromotionRank::OnBattleResolved(kCombatInfo, false, bTargetDied);
 	BATTLE_FINISHED(false);
+	UnitPromotionEffects::OnBattleResolved(kCombatInfo, BATTLE_TYPE_RANGED);
 
 	DoNewBattleEffects(kCombatInfo, iDamage);
 }
@@ -1768,7 +1774,9 @@ void CvUnitCombat::ResolveCityMeleeCombat(const CvCombatInfo& kCombatInfo, uint 
 		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bCityConquered);
 	}
 	
+	PromotionRank::OnBattleResolved(kCombatInfo, pkAttacker != NULL && pkAttacker->IsDead(), false);
 	BATTLE_FINISHED(false);
+	UnitPromotionEffects::OnBattleResolved(kCombatInfo, BATTLE_TYPE_MELEE);
 	DoNewBattleEffects(kCombatInfo, iAttackerDamageInflicted);
 }
 
@@ -2395,7 +2403,9 @@ void CvUnitCombat::ResolveAirUnitVsCombat(const CvCombatInfo& kCombatInfo, uint 
 		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bTargetDied);
 	}
 	
+	PromotionRank::OnBattleResolved(kCombatInfo, pkAttacker != NULL && pkAttacker->IsDead(), bTargetDied);
 	BATTLE_FINISHED(false);
+	UnitPromotionEffects::OnBattleResolved(kCombatInfo, BATTLE_TYPE_AIR);
 	DoNewBattleEffects(kCombatInfo, iAttackerDamageInflicted);
 #if defined(MOD_PROMOTION_NEW_EFFECT_FOR_SP)
 	DoGiveEXPToCarrier(kCombatInfo);
@@ -2938,7 +2948,9 @@ void CvUnitCombat::ResolveAirSweep(const CvCombatInfo& kCombatInfo, uint uiParen
 		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bDefenderDead);
 	}
 	
+	PromotionRank::OnBattleResolved(kCombatInfo, bAttackerDead, bDefenderDead);
 	BATTLE_FINISHED(false);
+	UnitPromotionEffects::OnBattleResolved(kCombatInfo, BATTLE_TYPE_SWEEP);
 	DoNewBattleEffects(kCombatInfo, iAttackerDamageInflicted);
 #if defined(MOD_PROMOTION_NEW_EFFECT_FOR_SP)
 	DoGiveEXPToCarrier(kCombatInfo);
@@ -4097,6 +4109,9 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackRanged(CvUnit& kAttacker, int iX
 	if(!pPlot->isCity())
 	{
 		CvUnit* pDefender = kAttacker.airStrikeTarget(*pPlot, true);
+		if (!pDefender && UnitPromotionEffects::OnRangeAttackAt(kAttacker, iX, iY)) {
+			return CvUnitCombat::ATTACK_COMPLETED;
+		}
 
 #if defined(MOD_EVENTS_UNIT_RANGEATTACK)
 		if (!pDefender) {
@@ -4217,6 +4232,9 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::AttackAir(CvUnit& kAttacker, CvPlot& t
 	if(!targetPlot.isCity())
 	{
 		CvUnit* pDefender = kAttacker.airStrikeTarget(targetPlot, true);
+		if (!pDefender && UnitPromotionEffects::OnRangeAttackAt(kAttacker, targetPlot.getX(), targetPlot.getY())) {
+			return CvUnitCombat::ATTACK_COMPLETED;
+		}
 
 #if defined(MOD_EVENTS_UNIT_RANGEATTACK)
 		if (!pDefender) {
@@ -5123,7 +5141,9 @@ static void OutsideFriendlyLandsDamageIntervene(InflictDamageContext* ctx)
 		if (!targetPlot->IsFriendlyTerritory(ctx->pAttackerUnit->getOwner()))
 		{
 			// Hanoi CS UA: scaled by the attacker's fixed-damage scale.
-			*ctx->piAttackInflictDamage += ctx->pAttackerUnit->GetOutsideFriendlyLandsInflictDamageChange() * ctx->iAttackerFixedDamageScale / 100;
+			int iDamage = ctx->pAttackerUnit->GetOutsideFriendlyLandsInflictDamageChange();
+			iDamage += ctx->pAttackerUnit->GetOutsideFriendlyLandsInflictDamageBonusFromPromotions();
+			*ctx->piAttackInflictDamage += iDamage * ctx->iAttackerFixedDamageScale / 100;
 		}
 	}
 	if (ctx->pDefenderUnit && ctx->piDefenseInflictDamage)
@@ -5131,8 +5151,37 @@ static void OutsideFriendlyLandsDamageIntervene(InflictDamageContext* ctx)
 		if (!targetPlot->IsFriendlyTerritory(ctx->pDefenderUnit->getOwner()))
 		{
 			// Hanoi CS UA: scaled by the defender's fixed-damage scale.
-			*ctx->piDefenseInflictDamage += ctx->pDefenderUnit->GetOutsideFriendlyLandsInflictDamageChange() * ctx->iDefenderFixedDamageScale / 100;
+			int iDamage = ctx->pDefenderUnit->GetOutsideFriendlyLandsInflictDamageChange();
+			iDamage += ctx->pDefenderUnit->GetOutsideFriendlyLandsInflictDamageBonusFromPromotions();
+			*ctx->piDefenseInflictDamage += iDamage * ctx->iDefenderFixedDamageScale / 100;
 		}
+	}
+}
+
+// Han A5: bonus fixed damage based on the unit's fortify turns.
+// Applies to both attacker and defender units, matching the wider fixed-damage scope.
+static void FortifyTurnsDamageIntervene(InflictDamageContext* ctx)
+{
+	if (ctx->pAttackerUnit && ctx->piAttackInflictDamage)
+	{
+		*ctx->piAttackInflictDamage += ctx->pAttackerUnit->GetFortifyTurnsInflictDamageChange() * ctx->iAttackerFixedDamageScale / 100;
+	}
+	if (ctx->pDefenderUnit && ctx->piDefenseInflictDamage)
+	{
+		*ctx->piDefenseInflictDamage += ctx->pDefenderUnit->GetFortifyTurnsInflictDamageChange() * ctx->iDefenderFixedDamageScale / 100;
+	}
+}
+
+// Han A4: per-building fixed damage granted by promotions.
+static void BuildingInflictDamageIntervene(InflictDamageContext* ctx)
+{
+	if (ctx->pAttackerUnit && ctx->piAttackInflictDamage)
+	{
+		*ctx->piAttackInflictDamage += ctx->pAttackerUnit->GetBuildingInflictDamageFromPromotions() * ctx->iAttackerFixedDamageScale / 100;
+	}
+	if (ctx->pDefenderUnit && ctx->piDefenseInflictDamage)
+	{
+		*ctx->piDefenseInflictDamage += ctx->pDefenderUnit->GetBuildingInflictDamageFromPromotions() * ctx->iDefenderFixedDamageScale / 100;
 	}
 }
 
@@ -5205,6 +5254,8 @@ void CvUnitCombat::InterveneInflictDamage(InflictDamageContext* ctx)
 	BudapestWoundedFixedDamageIntervene(ctx);
 	SiegeInflictDamageIntervene(ctx);
 	OutsideFriendlyLandsDamageIntervene(ctx);
+	FortifyTurnsDamageIntervene(ctx);
+	BuildingInflictDamageIntervene(ctx);
 
 #ifdef MOD_TRAITS_COMBAT_BONUS_FROM_CAPTURED_HOLY_CITY
 	DamageInterveneFromTraitReligion(ctx);
