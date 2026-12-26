@@ -51,6 +51,10 @@ protected:
 
 	static int lInitUnit(lua_State* L);
 	static int lInitUnitWithNameOffset(lua_State* L);
+	static int lGetFieldArmies(lua_State* L);
+	static int lStartFieldArmy(lua_State* L);
+	static int lEndFieldArmy(lua_State* L);
+	static int lEstimateFieldArmy(lua_State* L);
 	static int lDisbandUnit(lua_State* L);
 	static int lAddFreeUnit(lua_State* L);
 

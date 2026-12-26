@@ -17,6 +17,7 @@
 #include "CvLuaCity.h"
 #include "CvLuaPlayer.h"
 #include "../CvBarbarianTribes.h"
+#include "../CvCivArmies.h"
 #include "../CvPromotionRank.h"
 #include "../CvBuildingCityAura.h"
 #include "../CvLaborPower.h"
@@ -384,6 +385,10 @@ void CvLuaPlayer::PushMethods(lua_State* L, int t)
 
 	Method(InitUnit);
 	Method(InitUnitWithNameOffset);
+	Method(GetFieldArmies);
+	Method(StartFieldArmy);
+	Method(EndFieldArmy);
+	Method(EstimateFieldArmy);
 	Method(DisbandUnit);
 	Method(AddFreeUnit);
 
@@ -2198,6 +2203,129 @@ int CvLuaPlayer::lInitUnit(lua_State* L)
 		CvBarbarianTribes::DoUnitCreated(pkUnit);
 	CvLuaUnit::Push(L, pkUnit);
 	return 1;
+}
+
+//------------------------------------------------------------------------------
+// The calls for testing the field armies of a civilization (CvCivArmies). No mod uses them. With the new war AI off
+// (SP_SMART_WAR_AI) they do nothing and return nothing.
+
+// The unit IDs in a list. What is not a number becomes -1, which is no unit
+static void GetLuaUnitIDs(lua_State* L, int iArg, std::vector<int>& viUnits)
+{
+	viUnits.clear();
+	luaL_checktype(L, iArg, LUA_TTABLE);
+	const int iCount = (int)lua_objlen(L, iArg);
+	for(int i = 1; i <= iCount; i++)
+	{
+		lua_rawgeti(L, iArg, i);
+		viUnits.push_back(lua_isnumber(L, -1) ? (int)lua_tointeger(L, -1) : -1);
+		lua_pop(L, 1);
+	}
+}
+
+// The city with this ID of this player, or NULL
+static CvCity* GetLuaCityOf(int iPlayer, int iCityID)
+{
+	return (iPlayer >= 0 && iPlayer < MAX_PLAYERS) ? GET_PLAYER((PlayerTypes)iPlayer).getCity(iCityID) : NULL;
+}
+
+//------------------------------------------------------------------------------
+//table Player:GetFieldArmies()
+// The field armies in the order they started. The names are those of Game.GetBarbarianKings where they mean the same.
+// Ended = why the army ended (CvCivArmy::EndReason), 0 = it runs
+int CvLuaPlayer::lGetFieldArmies(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if(!SP_SMART_WAR_AI_ON)
+		return 0;
+
+	const std::vector<CvCivArmy>& vArmies = pkPlayer->GetMilitaryAI()->GetArmies()->GetAll();
+	lua_createtable(L, (int)vArmies.size(), 0);
+	for(size_t i = 0; i < vArmies.size(); i++)
+	{
+		const CvCivArmy& kArmy = vArmies[i];
+		const CvFieldArmy& kPlan = kArmy.kPlan;
+		const std::pair<const char*, int> akNumbers[] = {
+			std::make_pair("ID", kArmy.iID), std::make_pair("Goal", (int)kArmy.eGoal),
+			std::make_pair("Strategy", (int)kPlan.eStrategy), std::make_pair("Phase", (int)kPlan.ePhase),
+			std::make_pair("TargetPlayer", (int)kPlan.eEnemy), std::make_pair("TargetCityID", kPlan.iCityID),
+			std::make_pair("LandMeeting", kPlan.iLandMeeting), std::make_pair("SeaMeeting", kPlan.iSeaMeeting),
+			std::make_pair("PhaseTurn", kPlan.iPhaseTurn), std::make_pair("MarchUntil", kPlan.iMarchUntil), std::make_pair("MeetingTurn", kPlan.iMeetingTurn),
+			std::make_pair("StartTurn", kArmy.iStartTurn), std::make_pair("StartUnits", kArmy.iStartUnits), std::make_pair("Lost", kArmy.iLost),
+			std::make_pair("HomeCityID", kArmy.iHomeCityID), std::make_pair("Ended", (int)kArmy.eEnded),
+		};
+		lua_createtable(L, 0, 17);
+		for(size_t j = 0; j < sizeof(akNumbers) / sizeof(akNumbers[0]); j++)
+		{
+			lua_pushinteger(L, akNumbers[j].second);
+			lua_setfield(L, -2, akNumbers[j].first);
+		}
+		lua_createtable(L, (int)kPlan.viUnits.size(), 0);
+		for(size_t j = 0; j < kPlan.viUnits.size(); j++)
+		{
+			lua_pushinteger(L, kPlan.viUnits[j]);
+			lua_rawseti(L, -2, (int)j + 1);
+		}
+		lua_setfield(L, -2, "Units");
+		lua_rawseti(L, -2, (int)i + 1);
+	}
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+//int Player:StartFieldArmy(int iGoal, int iStrategy, int iEnemy, int iCityID, table unitIDs, int iHomeCityID = -1)
+// These units set out for the city as one army. Its ID, or 0 if it cannot start. Nobody asks whether it is strong enough
+int CvLuaPlayer::lStartFieldArmy(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if(!SP_SMART_WAR_AI_ON)
+		return 0;
+
+	const int iGoal = luaL_checkint(L, 2);
+	const int iStrategy = luaL_checkint(L, 3);
+	CvCity* pkCity = GetLuaCityOf(luaL_checkint(L, 4), luaL_checkint(L, 5));
+	const int iHomeCityID = luaL_optint(L, 7, -1);
+	std::vector<int> viUnits;
+	GetLuaUnitIDs(L, 6, viUnits);
+
+	int iArmy = 0;
+	if(pkCity != NULL && iGoal >= CvCivArmy::GOAL_KING_CITY && iGoal <= CvCivArmy::GOAL_RAID &&
+		(iStrategy == CvFieldArmy::STRATEGY_RAID || iStrategy == CvFieldArmy::STRATEGY_INVADE))
+	{
+		iArmy = pkPlayer->GetMilitaryAI()->GetArmies()->Start((CvCivArmy::Goal)iGoal, (CvFieldArmy::Strategy)iStrategy, *pkCity, viUnits, iHomeCityID);
+	}
+	lua_pushinteger(L, iArmy);
+	return 1;
+}
+
+//------------------------------------------------------------------------------
+//void Player:EndFieldArmy(int iArmyID)
+int CvLuaPlayer::lEndFieldArmy(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if(SP_SMART_WAR_AI_ON)
+		pkPlayer->GetMilitaryAI()->GetArmies()->End(luaL_checkint(L, 2), CvCivArmy::END_TEST);
+	return 0;
+}
+
+//------------------------------------------------------------------------------
+//int, int Player:EstimateFieldArmy(int iEnemy, int iCityID, table unitIDs)
+// In how many turns would these units take the city, from what this player sees, and how many of them do they march. 1000 = never
+int CvLuaPlayer::lEstimateFieldArmy(lua_State* L)
+{
+	CvPlayerAI* pkPlayer = GetInstance(L);
+	if(!SP_SMART_WAR_AI_ON)
+		return 0;
+
+	CvCity* pkCity = GetLuaCityOf(luaL_checkint(L, 2), luaL_checkint(L, 3));
+	std::vector<int> viUnits;
+	GetLuaUnitIDs(L, 4, viUnits);
+
+	int iMarchTurns = FieldArmy::NEVER;
+	const int iTurns = (pkCity != NULL) ? pkPlayer->GetMilitaryAI()->GetArmies()->Estimate(viUnits, *pkCity, &iMarchTurns) : FieldArmy::NEVER;
+	lua_pushinteger(L, iTurns);
+	lua_pushinteger(L, iMarchTurns);
+	return 2;
 }
 
 //------------------------------------------------------------------------------

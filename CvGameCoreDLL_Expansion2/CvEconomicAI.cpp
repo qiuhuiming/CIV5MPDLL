@@ -3635,7 +3635,7 @@ bool EconomicAIHelpers::IsTestStrategy_FoundCity(EconomicAIStrategyTypes /*eStra
 		{
 			if(pLoopUnit->AI_getUnitAIType() == UNITAI_SETTLE)
 			{
-				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX)
+				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(*pLoopUnit))
 				{
 					iLooseSettler++;
 					iFirstSettlerArea = pLoopUnit->getArea();

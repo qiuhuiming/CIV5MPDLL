@@ -205,7 +205,26 @@ int CvUnitProductionAI::GetTempWeightRevised(UnitTypes eUnit, int iTempWeight)
 			}			
 		}
 	}
-	return tempWeightRevised;	
+
+	if(SP_SMART_WAR_AI_ON && kPlayer.isMajorCiv() && !kPlayer.isHuman() && tempWeightRevised > 0)
+	{
+		const bool threatened = isDefenseCriticalStatus || m_pCity->getDamage() > 0 ||
+			kPlayer.GetPlotDanger(*m_pCity->plot()) > 0;
+		const int pct = kPlayer.GetMilitaryAI()->GetSPBuildPercent(eUnit, threatened, *m_pCity);
+		if(pct != 100)
+		{
+			const int before = tempWeightRevised;
+			const long long score = ((long long)before * pct + 50) / 100;
+			tempWeightRevised = (int)min((long long)INT_MAX / 100, score);
+			if(GC.getLogging() && GC.getAILogging())
+			{
+				FILogFile* log = LOGFILEMGR.GetLog("SPBuildWeights.csv", FILogFile::kDontTimeStamp);
+				log->Msg("%d,%d,%d,%d,%d,%d,%d", iGameTurn, kPlayer.GetID(), m_pCity->GetID(),
+					eUnit, pct, before, tempWeightRevised);
+			}
+		}
+	}
+	return tempWeightRevised;
 }
 #endif
 

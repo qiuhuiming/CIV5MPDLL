@@ -12,6 +12,8 @@
 #include "CvDealAI.h"
 #include "CvDealClasses.h"
 #include "CvDiplomacyAI.h"
+#include "CvMilitaryAI.h"
+#include "SPWarExit.h"
 #include "CvMinorCivAI.h"
 #include "CvDllInterfaces.h"
 #include "CvGrandStrategyAI.h"
@@ -3631,6 +3633,60 @@ void CvDealAI::DoRemoveGoldFromUs(CvDeal* pDeal, PlayerTypes eThem, int& iTotalV
 	}
 }
 
+// Only negotiate between major AI players. Keep the ordinary cooldown,
+// item vetoes and final validation. Do not change either side's stored terms.
+static bool SPBilateralPeace(CvPlayer& us, CvPlayer& them)
+{
+	return SP_SMART_WAR_AI_ON && us.isMajorCiv() && them.isMajorCiv() &&
+		!us.isHuman() && !them.isHuman();
+}
+
+static void SPLogNegotiation(CvPlayer& us, CvPlayer& them, const char* result)
+{
+	if(!GC.getLogging() || !GC.getAILogging() || !SPBilateralPeace(us, them))
+		return;
+	FILogFile* log = LOGFILEMGR.GetLog("SPWarExit.csv", FILogFile::kDontTimeStamp);
+	if(log)
+	{
+		CvDiplomacyAI* ours = us.GetDiplomacyAI();
+		CvDiplomacyAI* theirs = them.GetDiplomacyAI();
+		log->Msg("%03d, %d, SP10 %s enemy=%d offer=%d demand=%d theirOffer=%d theirDemand=%d",
+			GC.getGame().getGameTurn(), (int)us.GetID(), result, (int)them.GetID(),
+			(int)ours->GetTreatyWillingToOffer(them.GetID()), (int)ours->GetTreatyWillingToAccept(them.GetID()),
+			(int)theirs->GetTreatyWillingToOffer(us.GetID()), (int)theirs->GetTreatyWillingToAccept(us.GetID()));
+	}
+}
+
+// An unproductive campaign can make even the stronger side prefer a truce.
+// No new city, border or resource transfer is proposed by this fallback.
+static const char* SPTruceObstacle(CvPlayer& us, CvPlayer& them, const SPWarExit::Campaign& campaign)
+{
+	CvDiplomacyAI* ai = us.GetDiplomacyAI();
+	const PlayerTypes enemy = them.GetID();
+	const CvTeam& team = GET_TEAM(us.getTeam());
+	if(GC.getGame().isOption(GAMEOPTION_ALWAYS_WAR) ||
+		team.GetNumTurnsLockedIntoWar(them.getTeam()) > 0 || ai->IsLockedIntoCoopWar(enemy) ||
+		!team.canChangeWarPeace(them.getTeam()))
+		return "Locked";
+	if(campaign.nearlyWon && !SPWarExit::SeekPeace(campaign.Review(false)))
+		return "NearVictory";
+	if(ai->GetWarGoal(enemy) == WAR_GOAL_CONQUEST)
+		return "Conquest";
+	if(ai->GetWarGoal(enemy) != WAR_GOAL_PEACE || !ai->IsWantsPeaceWithPlayer(enemy))
+		return "NotReady";
+	if(ai->GetTreatyWillingToOffer(enemy) < PEACE_TREATY_WHITE_PEACE ||
+		ai->GetTreatyWillingToAccept(enemy) < PEACE_TREATY_WHITE_PEACE)
+		return "NoTerms";
+	return campaign.RecentGain(6) ? "RecentGain" : NULL;
+}
+
+static bool SPDropClaims(CvPlayer& us, PlayerTypes enemy, const SPWarExit::Campaign& campaign)
+{
+	if(SPWarExit::DropClaims(campaign.turns, campaign.losses, campaign.pressure, campaign.attacking))
+		return !campaign.HasMomentum();
+	return campaign.SettleClaims(us.GetDiplomacyAI()->GetWantPeaceCounter(enemy));
+}
+
 /// Offer peace
 bool CvDealAI::IsOfferPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal, bool bEqualizingDeals)
 {
@@ -3642,10 +3698,12 @@ bool CvDealAI::IsOfferPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal, bool bEqual
 
 	if(!pDeal->IsPossibleToTradeItem(GetPlayer()->GetID(), eOtherPlayer, TRADE_ITEM_PEACE_TREATY))
 	{
+		SPLogNegotiation(*GetPlayer(), GET_PLAYER(eOtherPlayer), "FromVeto");
 		return false;
 	}
 	if(!pDeal->IsPossibleToTradeItem(eOtherPlayer, GetPlayer()->GetID(), TRADE_ITEM_PEACE_TREATY))
 	{
+		SPLogNegotiation(*GetPlayer(), GET_PLAYER(eOtherPlayer), "ToVeto");
 		return false;
 	}
 
@@ -3659,6 +3717,39 @@ bool CvDealAI::IsOfferPeace(PlayerTypes eOtherPlayer, CvDeal* pDeal, bool bEqual
 	{
 		PeaceTreatyTypes ePeaceTreatyTheyreWillingToAccept = GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->GetTreatyWillingToAccept(eMyPlayer);
 		PeaceTreatyTypes ePeaceTreatyTheyreWillingToOffer = GET_PLAYER(eOtherPlayer).GetDiplomacyAI()->GetTreatyWillingToOffer(eMyPlayer);
+
+		// The regular asking prices can remain incompatible for the whole
+		// war, even when both AIs have independently made peace their goal.
+		if(!bEqualizingDeals && SPBilateralPeace(*GetPlayer(), GET_PLAYER(eOtherPlayer)) &&
+			(ePeaceTreatyImWillingToOffer < ePeaceTreatyTheyreWillingToAccept ||
+			 ePeaceTreatyTheyreWillingToOffer < ePeaceTreatyImWillingToAccept))
+		{
+			CvPlayer& us = *GetPlayer();
+			CvPlayer& them = GET_PLAYER(eOtherPlayer);
+			const SPWarExit::Campaign ours = SPWarExit::Inspect(us, them);
+			const SPWarExit::Campaign theirs = SPWarExit::Inspect(them, us);
+			const char* reason = SPTruceObstacle(us, them, ours);
+			if(!reason)
+				reason = SPTruceObstacle(them, us, theirs);
+			if(!reason)
+			{
+				// Reprice a demand only when its owner considers further
+				// fighting too costly. The other party can still refuse.
+				const bool weDemand = ePeaceTreatyImWillingToAccept > PEACE_TREATY_WHITE_PEACE;
+				const bool theyDemand = ePeaceTreatyTheyreWillingToAccept > PEACE_TREATY_WHITE_PEACE;
+				if(!SPWarExit::BothAccept(weDemand, weDemand && SPDropClaims(us, eOtherPlayer, ours),
+					theyDemand, theyDemand && SPDropClaims(them, eMyPlayer, theirs)))
+					reason = "Terms";
+			}
+			if(reason)
+				SPLogNegotiation(us, them, reason);
+			else
+			{
+				SPLogNegotiation(us, them, "Truce");
+				ePeaceTreatyImWillingToAccept = ePeaceTreatyTheyreWillingToAccept = PEACE_TREATY_WHITE_PEACE;
+				ePeaceTreatyImWillingToOffer = ePeaceTreatyTheyreWillingToOffer = PEACE_TREATY_WHITE_PEACE;
+			}
+		}
 
 		// Is what we're willing to offer acceptable to eOtherPlayer?
 		if(ePeaceTreatyImWillingToOffer < ePeaceTreatyTheyreWillingToAccept)

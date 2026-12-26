@@ -3431,7 +3431,9 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 	if(CvLaborPower::IsWorker(eUnit))
 		return GET_PLAYER(getOwner()).GetLaborPower()->CanTrain(this, eUnit, bContinue, bTestVisible, bWillPurchase, toolTipSink);
 
-	if(!(GET_PLAYER(getOwner()).canTrain(eUnit, bContinue, bTestVisible, bIgnoreCost, false, toolTipSink)))
+	// The army of a barbarian king has units that other barbarians lack, and it needs no buildings
+	const bool bKingsArmy = isBarbarian() && CvBarbarianTribes::IsArmyUnit(*this, eUnit);
+	if(!(GET_PLAYER(getOwner()).canTrain(eUnit, bContinue, bTestVisible, bIgnoreCost, bKingsArmy, toolTipSink, bKingsArmy)))
 	{
 		return false;
 	}
@@ -3462,7 +3464,7 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 			const BuildingClassTypes eBuildingClass = (BuildingClassTypes) iBuildingClass;
 			CvBuildingClassInfo* pkBuildingClassInfo = GC.getBuildingClassInfo(eBuildingClass);
 			if(!pkBuildingClassInfo) continue;
-			if(GetNumBuildingClass(eBuildingClass) <= 0)
+			if(!bKingsArmy && GetNumBuildingClass(eBuildingClass) <= 0)
 			{
 				const BuildingTypes ePrereqBuilding = GET_PLAYER(getOwner()).GetCivBuilding(eBuildingClass);
 				CvBuildingEntry* pkBuildingInfo = GC.getBuildingInfo(ePrereqBuilding);
@@ -20633,6 +20635,8 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 		}
 		
 	}
+	if(SP_SMART_WAR_AI_ON)
+		thisPlayer.GetMilitaryAI()->RecordSPRecruit(*pUnit, bIsGold || bIsFaith);
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 	// Chronicle: count units actually trained in a province (purchases excluded).
@@ -22319,6 +22323,8 @@ void CvCity::doProduction(bool bAllowNoProduction)
 		if (getProduction() >= getProductionNeeded() && !isProductionProcess())
 #endif
 		{
+			if (isBarbarian() && CvBarbarianTribes::IsTraineeWaiting(*this))
+				break;
 #if defined(MOD_PROCESS_STOCKPILE)
 			popOrder(0, !isProductionProcess(), true);
 			if (!isHuman() || isProductionAutomated())

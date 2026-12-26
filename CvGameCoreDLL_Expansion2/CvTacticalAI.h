@@ -10,6 +10,10 @@
 #ifndef CIV5_TACTICAL_AI_H
 #define CIV5_TACTICAL_AI_H
 
+#include "SPSiegeHistory.h"
+#include "SPAssaultGroup.h"
+#include "SPCityEntry.h"
+
 class FDataStream;
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -776,6 +780,11 @@ public:
 	bool IsTemporaryZoneCity(CvCity* pCity);
 
 	// Public routines to handle multiple unit attacks
+	// Check actual city orders, including non-tactical movement missions.
+	bool SPAdvancedAgainst(PlayerTypes enemy) const;
+	// Ask before the army decides to storm. This never records or issues an order.
+	SPCityEntry::Order SPAssessEntry(CvUnit& unit, CvCity& city);
+	bool DelaySPCityEntry(CvUnit& unit, CvCity& city, bool path);
 	void InitializeQueuedAttacks();
 	bool QueueAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bRanged, bool bCityAttack);
 	void LaunchAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bFirstAttack, bool bRanged, bool bCityAttack);
@@ -877,7 +886,8 @@ private:
 	void ExecutePillage(CvPlot* pTargetPlot);
 	void ExecutePlunderTradeUnit(CvPlot* pTargetPlot);
 	void ExecuteParadropPillage(CvPlot* pTargetPlot);
-	void ExecuteAttack(CvTacticalTarget* target, CvPlot* pTargetPlot, bool bInflictWhatWeTake=false, bool bMustSurviveAttack=true);
+	void ReassembleSPAssault();
+	void ExecuteAttack(CvTacticalTarget* target, CvPlot* pTargetPlot, bool bInflictWhatWeTake=false, bool bMustSurviveAttack=true, bool bBombardOnly=false);
 	void ExecuteRepositionMoves();
 	void ExecuteMovesToSafestPlot();
 	void ExecuteHeals();
@@ -961,6 +971,8 @@ private:
 	CvPlayer* m_pPlayer;
 	CvTacticalAnalysisMap* m_pMap;
 	list<int> m_CurrentTurnUnits;
+	SPSiegeHistory m_SPSieges;
+	SPMuster m_SPMuster;
 #if defined(MOD_AI_SMART_V3)	
 	std::vector<CvTacticalUnit> m_CurrentAirUnits;
 #endif

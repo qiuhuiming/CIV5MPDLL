@@ -107,6 +107,9 @@
     <ClCompile Include="CvCityStrategyAI.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CvCivArmies.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CvCultureClasses.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -135,6 +138,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CvEspionageClasses.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CvFieldArmy.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CvFlavorManager.cpp">
@@ -255,6 +261,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CvReplayMessage.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="CvSiegeLog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CvSiteEvaluationClasses.cpp">
@@ -670,6 +679,9 @@
     <ClInclude Include="CvCityStrategyAI.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CvCivArmies.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CvCultureClasses.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -704,6 +716,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvEspionageClasses.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CvFieldArmy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvFlavorManager.h">
@@ -833,6 +848,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvReplayMessage.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CvSiegeLog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvSiteEvaluationClasses.h">

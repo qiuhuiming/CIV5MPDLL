@@ -4,6 +4,7 @@
 #include "CvPlayer.h"
 #include "CvCity.h"
 #include "CvPlot.h"
+#include "CvCivArmies.h"
 #include "CvMap.h"
 #include "CvGlobals.h"
 #include "CvGame.h"
@@ -315,7 +316,7 @@ void UnitActions::OnPlayerTurn(CvPlayer& kPlayer)
 	int iUnitLoop;
 	for (CvUnit* pUnit = kPlayer.firstUnit(&iUnitLoop); pUnit != NULL; pUnit = kPlayer.nextUnit(&iUnitLoop))
 	{
-		if (pUnit->IsDead())
+		if (pUnit->IsDead() || CvCivArmies::IsCommanded(*pUnit))
 		{
 			continue;
 		}

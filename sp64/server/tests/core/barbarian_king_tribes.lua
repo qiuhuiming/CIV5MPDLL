@@ -281,7 +281,8 @@ function test.release()
     say("release: no campaign for %d turns, the first one on turn %d", closed, k.PhaseTurn)
 end
 
--- Units that the king's city trains belong to his tribe, and others do not. It stops at the limit, wherever they are
+-- Units that the king's city trains belong to his tribe, and others do not. It stops at the limit, wherever they are. A plain warrior is in no
+-- king's army, so nobody replaces it when barbarians learn something ("replace")
 function test.birth()
     local stranger = put(BARB, "BARBARIAN_WARRIOR", ring(HOME, 2)[1], 20)
     T.train = true
@@ -292,7 +293,7 @@ function test.birth()
     local trained = #arrivals
     local places = {}
     for distance = 5, 7 do for _, p in ipairs(ring(HOME, distance)) do if p:GetNumUnits() == 0 and not p:IsCity() then places[#places + 1] = p end end end
-    for i = 1, LIMIT do member(nil, assert(places[i], "no room"), 1) end
+    for i = 1, LIMIT do member("WARRIOR", assert(places[i], "no room"), 1) end
     turn()   -- the one that the city has begun
     turn()
     arrivals = {}
@@ -1305,7 +1306,8 @@ function test.fallen()
     state(HERO)
 end
 
--- Without the option they burn what they can, hold a capital, and the victor gets the king and his own city only
+-- Without the option they burn what they can, hold a capital, and the victor gets the king and his own city, and the capital only if the mod
+-- wants that (BARBARIAN_TRIBE_SURRENDER_ALL_CITIES)
 function test.burnt()
     Game.SetOption(RAGING, false)
     spared = HERO
@@ -1324,8 +1326,9 @@ function test.burnt()
     coroutine.yield("dawn")
     equal(owned(HERO, {HOME}), 1, "the king's city")
     equal(kingsOf(HERO, kind), 1, "kings of the victor")
-    equal(seat:GetPlotCity():GetOwner(), BARB, "owner of the capital that he held")
-    if Players[HERO]:IsHuman() then equal(heard(HERO, before, "BARBARIAN_KING_SURRENDERED"), 1, "messages about the king") end
+    local all = SET.BARBARIAN_TRIBE_SURRENDER_ALL_CITIES == 1
+    equal(seat:GetPlotCity():GetOwner(), all and HERO or BARB, "owner of the capital that he held")
+    if Players[HERO]:IsHuman() then equal(heard(HERO, before, all and "BARBARIAN_EMPIRE" or "BARBARIAN_KING_SURRENDERED"), 1, "messages about the king") end
 end
 
 -- ---------------------------------- with Raging Barbarians, if the mod wants it: plunder heals them and builds up the king's cities
@@ -1899,8 +1902,16 @@ function test.growth()
 end
 
 -- A king's city trains units of his own kind more often. Their weights are the usual ones, a tenth of the square of their strength, times
--- the percentage in BarbarianKing_UnitClassWeights. The barbarians learn what the first of these units needs
+-- the percentage in BarbarianKing_UnitClassWeights. The barbarians learn what the first of these units needs. A king with an army of his own
+-- has nothing to weigh ("army")
 function test.kind()
+    if #tribe().Lines > 0 then
+        local list = Game.GetBarbarianUnitWeights(HOME:GetPlotCity():GetID())
+        equal(#list, 1, "units of a king with an army of his own"); equal(list[1].Weight, 1, "its weight")
+        assert(HOME:GetPlotCity():CanTrain(list[1].Unit), "he cannot train it")
+        say("kind: he has an army of his own")
+        return
+    end
     local row, percent, first = nil, {}, nil
     for r in GameInfo.BarbarianKings() do if id[r.UnitType] == king():GetUnitType() then row = r end end
     for w in GameInfo.BarbarianKing_UnitClassWeights({KingType = row.Type}) do
@@ -2210,6 +2221,332 @@ function test.docks()
 end
 fleet.docks = test.docks
 
+-- ---------------------------------- a king with an army of his own (BarbarianKing_ArmyLines). Run each of these alone
+-- Barbarians learn this and all that leads to it. Without a name nothing
+local function study(...)
+    T.ignorant = T.ignorant or function()
+        for slot = 0, TOWN do local team = Teams[Players[slot]:GetTeam()]
+            if Players[slot]:IsAlive() then for tech in GameInfo.Technologies() do if team:IsHasTech(tech.ID) then team:SetHasTech(tech.ID, false) end end end
+        end
+    end
+    local open = {...}
+    while #open > 0 do
+        local tech = table.remove(open)
+        if not Teams[barb:GetTeam()]:IsHasTech(id[tech]) then
+            Teams[barb:GetTeam()]:SetHasTech(id[tech], true)
+            for row in GameInfo.Technology_PrereqTechs({TechType = tech}) do open[#open + 1] = row.PrereqTech end
+        end
+    end
+end
+-- Nobody knows anything. Barbarians learn what most civilizations know, so these stay ignorant (T.ignorant)
+local function forget()
+    T.ignorant()
+    for tech in GameInfo.Technologies() do Teams[barb:GetTeam()]:SetHasTech(tech.ID, false) end
+end
+-- His city processes its production before the moment when the tests run ("dawn"), so what they change there shows at the next dawn
+local function idle()
+    local city = HOME:GetPlotCity()
+    while city:GetProductionUnit() >= 0 do city:PopOrder() end
+    city:SetOverflowProduction(0)
+    return city
+end
+local function finish()   -- the unit in training is ready when the city's next turn begins, and nothing is left over for another
+    local city = HOME:GetPlotCity()
+    city:SetOverflowProduction(0)
+    if city:GetProductionUnit() >= 0 then city:SetProduction(city:GetProductionNeeded()) end
+end
+local function kindOf(unit) return (GameInfo.Units[unit].Type:gsub("^UNIT_", "")) end
+local function ship(unit) return GameInfo.Units[unit].Domain == "DOMAIN_SEA" end
+local function tally(list)
+    local n, names, text = {}, {}, {}
+    for _, unit in ipairs(list) do local k = kindOf(unit); if not n[k] then names[#names + 1] = k end; n[k] = (n[k] or 0) + 1 end
+    for i, k in ipairs(names) do text[i] = n[k] .. " " .. k end
+    return table.concat(text, ", ")
+end
+local function army()   -- the types of the king's troops
+    local list, k = {}, tribe()
+    for unit in barb:Units() do if unit:GetBarbarianTribe() == k.Tribe and unit:IsCombatUnit() and unit:GetID() ~= k.UnitID and not unit:IsDelayedDeath() then list[#list + 1] = unit:GetUnitType() end end
+    return list
+end
+local trained = {}
+GameEvents.CityTrained.Add(function(who, city, unit) if who == BARB then trained[#trained + 1] = {city = city, kind = barb:GetUnitByID(unit) and barb:GetUnitByID(unit):GetUnitType()} end end)
+-- The city trains one unit per turn, from the moment when it has nobody. Returns their types in order. Each must be the one that the script
+-- function foretold in the turn before. It stops at the limit
+local function drill()
+    local city, first = idle(), #trained
+    for n = 0, LIMIT + 5 do
+        local want = Game.GetBarbarianNextUnit(city:GetID())
+        finish()
+        turn()
+        equal(#trained - first, n, "units trained")
+        local now = city:GetProductionUnit()
+        if now < 0 then break end
+        equal(kindOf(now), want >= 0 and kindOf(want) or "nobody", "order after " .. n)
+    end
+    equal(#army(), LIMIT, "troops when the city stops")
+    local list = {}
+    for i = first + 1, #trained do list[#list + 1] = trained[i].kind end
+    return list
+end
+-- The order by the rule: share x units - units of the line, for the land units that a king with these lines would train from zero
+local function expected(count, sea)
+    local lines, units, order = {}, 0, {}
+    local all = 0
+    for _, l in ipairs(tribe().Lines) do if l.Sea == sea and l.Share > 0 then lines[#lines + 1] = {share = l.Share, unit = l.Unit, n = 0}; all = all + l.Share end end
+    for i = 1, count do
+        local best
+        for _, l in ipairs(lines) do l.missing = l.share * units - l.n * all; if not best or l.missing > best.missing or (l.missing == best.missing and l.share > best.share) then best = l end end
+        order[i], best.n, units = best.unit, best.n + 1, units + 1
+    end
+    return order
+end
+local function names(list) local t = {}; for i, unit in ipairs(list) do t[i] = kindOf(unit) end return table.concat(t, " ") end
+local function split(list) local parts = {[true] = {}, [false] = {}}; for _, unit in ipairs(list) do local p = parts[ship(unit)]; p[#p + 1] = unit end return parts[false], parts[true] end
+
+-- The order in which his city trains them, from nothing: with what barbarians know at first, and later
+function test.army(...)
+    assert(#tribe().Lines > 0, "the king has no army of his own")
+    local lord = GameInfo.Units[king():GetUnitType()].Type
+    for _, techs in ipairs({{}, {"TECH_ENGINEERING"}, {"TECH_GUNPOWDER", "TECH_NAVIGATION"}, {"TECH_COMBINED_ARMS", "TECH_LARGE_CALIBRE", "TECH_SONAR"}}) do
+        study(); forget(); study(unpack(techs))
+        clean()
+        spared = BARB
+        local shares = {}
+        for _, l in ipairs(tribe().Lines) do shares[#shares + 1] = l.Line .. " " .. l.Share .. (l.Unit >= 0 and " " .. kindOf(l.Unit) or "") end
+        local order = drill()
+        local land, sea = split(order)
+        say("army: %s, %s: lines %s", lord, techs[1] or "start", table.concat(shares, "; "))
+        say("army: trains %s", names(order))
+        say("army: %s", tally(order))
+        equal(names(land), names(expected(#land, false)), "land units")
+        equal(names(sea), names(expected(#sea, true)), "ships")
+        spared = nil
+    end
+end
+fleet.army = test.army
+
+-- Every unit of his lines can be ordered, goes on and is finished, whatever other barbarians may train
+function test.muster()
+    local city, n = HOME:GetPlotCity(), 0
+    for tech in GameInfo.Technologies() do Teams[barb:GetTeam()]:SetHasTech(tech.ID, true) end
+    local king_type
+    for row in GameInfo.BarbarianKings() do if id[row.UnitType] == king():GetUnitType() then king_type = row.Type end end
+    for row in GameInfo.BarbarianKing_ArmyLines({KingType = king_type}) do
+        for l in GameInfo.BarbarianArmyLines({LineType = row.LineType}) do
+            idle()
+            assert(city:CanTrain(id[l.UnitType]), "cannot train " .. l.UnitType)
+            city:PushOrder(OrderTypes.ORDER_TRAIN, id[l.UnitType], -1, 0, false, false)
+            equal(city:GetProductionUnit(), id[l.UnitType], "order")
+            turn()
+            equal(city:GetProductionUnit(), id[l.UnitType], "order one turn later, " .. l.UnitType)
+            local before = #trained
+            finish()
+            turn()
+            equal(trained[before + 1] and kindOf(trained[before + 1].kind), kindOf(id[l.UnitType]), "trained")
+            n = n + 1
+        end
+    end
+    assert(not city:CanTrain(id.UNIT_ICBM or id.UNIT_WARRIOR), "it can train a unit of nobody's line")
+    say("muster: %d units", n)
+end
+fleet.muster = test.muster
+
+-- At the unit limit new units take the place of outdated ones: the weakest first, and the closest among equals. They never get more, the king
+-- stays. When all are up to date, the city stops. This needs a king whose warriors count as swordsmen (THEODORIC, VERCINGETORIX)
+function test.replace()
+    assert(SET.BARBARIAN_TRIBE_REPLACE_OUTDATED == 1, "it is switched off in this database")
+    study(); forget(); study("TECH_BRONZE_WORKING")
+    local places = {}
+    for distance = 2, 7 do for _, p in ipairs(ring(HOME, distance)) do if p:GetNumUnits() == 0 and not p:IsCity() then places[#places + 1] = p end end end
+    local old = {}
+    for i = 1, LIMIT do old[i] = member(i % 4 == 0 and "BARBARIAN_ARCHER" or "BARBARIAN_WARRIOR", places[i]) end
+    local city = idle()
+    spared = BARB
+    turn(); turn()
+    equal(#army(), LIMIT, "troops at the limit")
+    equal(city:GetProductionUnit(), -1, "order without an outdated unit")
+    equal(Game.GetBarbarianNextUnit(city:GetID()), -1, "next unit without an outdated one")
+    study("TECH_IRON_WORKING", "TECH_CONSTRUCTION")
+    local lord = king():GetUnitType()
+    turn()
+    assert(city:GetProductionUnit() >= 0, "no order for a tribe with outdated units")
+    local function alive() return count(old, function(unit) return not unit:IsDelayedDeath() end) end
+    local last, before = alive(), #trained
+    for _ = 1, 60 do
+        if last == 0 then break end
+        finish()
+        turn()
+        assert(#army() <= LIMIT, "too many troops: " .. #army())
+        equal(king():GetUnitType(), lord, "the king")
+        assert(last - alive() <= 1, last - alive() .. " units left in one turn")
+        last = alive()
+    end
+    turn(); turn()
+    local all = {}
+    for i = before + 1, #trained do all[#all + 1] = trained[i].kind end
+    say("replace: %d old ones left, trained %s", LIMIT - alive(), names(all))
+    say("replace: the tribe is now %s", tally(army()))
+    equal(alive(), 0, "old units that are still there")
+    equal(#army(), LIMIT, "troops in the end")
+    equal(city:GetProductionUnit(), -1, "order when all are up to date")
+end
+
+-- A campaign goes on without those who leave, and they are no loss for it
+function test.deserter()
+    study(); forget(); study("TECH_IRON_WORKING")
+    idle()
+    local city, t = target(true), troops(many(LIMIT, 300))
+    siege(t, city)
+    upkeep = function() healall(t); heal(king()); city:SetDamage(0) end
+    spared = BARB
+    wait(30, function(k) return k.Strategy == INVADE and #k.Units > 0 end, "a campaign")
+    local start, left, joined = tribe(), 0, 0
+    for _ = 1, 40 do
+        local before = tribe()
+        if left >= 3 or before.Strategy ~= INVADE then break end
+        finish()
+        turn()
+        local after = tribe()
+        equal(TARGET:GetPlotCity() and TARGET:GetPlotCity():GetOwner(), RIVAL, "owner of the target")
+        equal(after.Strategy, INVADE, "strategy after " .. left .. " of them have left")
+        equal(after.TargetCityID, start.TargetCityID, "target"); equal(after.CommitUntil, before.CommitUntil, "the turn until which they stay")
+        for _, unit in ipairs(after.Units) do assert(barb:GetUnitByID(unit), "a unit in the list that is gone") end
+        for _, unit in ipairs(before.Units) do if not barb:GetUnitByID(unit) then left = left + 1 end end
+        joined = math.max(joined, #after.Units)
+        assert(#army() <= LIMIT, "too many troops")
+    end
+    assert(left >= 3, "only " .. left .. " left the campaign, which has " .. #tribe().Units .. " units")
+    say("deserter: %d of the units of a campaign left, it had up to %d and has %d", left, joined, #tribe().Units)
+end
+
+-- The rules of who leaves, one at a time
+function test.veteran()
+    study(); forget(); study("TECH_IRON_WORKING", "TECH_CONSTRUCTION")
+    T.grow = true   -- the city keeps what it has produced
+    local places = {}
+    for distance = 2, 7 do for _, p in ipairs(ring(HOME, distance)) do if p:GetNumUnits() == 0 and not p:IsCity() then places[#places + 1] = p end end end
+    local city = idle()
+    for i = 1, LIMIT - 4 do member("COMPOSITE_BOWMAN", places[i]) end
+    local bow, near, away, wounded = member("BARBARIAN_ARCHER", places[LIMIT - 3]), member("BARBARIAN_WARRIOR", at(-1, 9)), member("BARBARIAN_WARRIOR", at(-9, 9)), member("BARBARIAN_WARRIOR", at(-10, 9), nil, 10)
+    local events = {}
+    GameEvents.UnitPrekill.Add(function(owner, unit, kind, x, y, delay, by) if owner == BARB then events[#events + 1] = {id = unit, delay = delay, by = by} end end)
+    spared = BARB
+    local function ready(what, before)   -- one unit is ready in this turn. This happens before, and tells who will leave
+        finish()
+        coroutine.yield("dusk")   -- the turn of the civilizations comes before that of the city
+        local victim = before()
+        events = {}
+        local places = {}
+        for _, piece in ipairs({bow, near, away, wounded}) do local unit = live(piece); places[#places + 1] = piece.id .. (unit and " " .. kindOf(unit:GetUnitType()) .. " " .. far(unit:GetPlot(), HOME) or " gone") end
+        coroutine.yield("dawn")
+        if victim then
+            assert(not live(victim), what .. ": " .. victim.id .. " should leave, and " .. (events[1] and events[1].id or "nobody") .. " did. Units and distances: " .. table.concat(places, ", "))
+            equal(#events, 1, what .. ": units that left"); equal(events[1].id, victim.id, what .. ": who left"); equal(events[1].by, -1, what .. ": who killed it")
+        else equal(#events, 0, what .. ": units that left") end
+        equal(#army(), LIMIT, what .. ": troops")
+    end
+    turn()
+    assert(city:GetProductionUnit() >= 0, "no order at the limit")
+    local all, victims = {bow, near, away, wounded}, {}
+    GameEvents.BattleJoined.Add(function(owner, unit, role, isCity) if role == 1 and not isCity then victims[#victims + 1] = owner .. ":" .. unit end end)
+    local function assault(piece)
+        local p, from = live(piece):GetPlot(), nil
+        if p:GetNumUnits() > 1 then   -- another unit on its tile would defend it, so it goes to a free one at the same distance
+            for _, q in ipairs(ring(HOME, far(p, HOME))) do if q:GetNumUnits() == 0 and not q:IsCity() then p = q end end
+            live(piece):SetXY(p:GetX(), p:GetY())
+        end
+        for _, q in ipairs(ring(p, 1)) do if q:GetNumUnits() == 0 and not q:IsCity() then from = q end end
+        local enemy = put(HERO, "WARRIOR", from, 1)
+        victims = {}
+        live(enemy):SetMoves(3 * SET.MOVE_DENOMINATOR)
+        live(enemy):PushMission(MissionTypes.MISSION_MOVE_TO, p:GetX(), p:GetY())
+        assert(live(piece), "the attacked unit died")
+        equal(table.concat(victims, " "), BARB .. ":" .. piece.id, "who was attacked")
+        if live(enemy) then remove(enemy) end
+    end
+    local function order()   -- the first is the one who leaves first
+        local value = {}
+        for _, piece in ipairs(all) do local unit = live(piece); value[piece] = (piece == bow and 1000 or 0) + far(unit:GetPlot(), HOME) end
+        local place, n = {}, 0
+        for unit in barb:Units() do n = n + 1; place[unit:GetID()] = n end
+        table.sort(all, function(x, y) if value[x] ~= value[y] then return value[x] < value[y] end return place[x.id] < place[y.id] end)
+    end
+    local function first(n) return function() order(); return all[n] end end
+    ready("all have fought", function() for _, piece in ipairs(all) do assault(piece) end end)
+    local kind = city:GetProductionUnit()
+    assert(kind >= 0, "the unit that waits is gone")
+    equal(city:GetUnitProduction(kind), city:GetUnitProductionNeeded(kind), "production of the unit that waits")
+    ready("the closest has fought", function() order(); assault(all[1]); return table.remove(all, 2) end)
+    ready("the closest", function() order(); return table.remove(all, 1) end)
+    say("veteran: the tribe is now %s", tally(army()))
+    ready("a place was free", function()   -- somebody else has fallen meanwhile
+        for unit in barb:Units() do if unit:GetUnitType() == id.UNIT_COMPOSITE_BOWMAN then unit:Kill() break end end
+    end)
+    ready("the last warrior", function() order(); return table.remove(all, 1) end)
+    ready("the archer", function() return bow end)
+    turn(); turn()
+    equal(city:GetProductionUnit(), -1, "order when all are up to date")
+end
+
+-- In a normal game whoever defeats the king gets the capitals that he holds, too. A city-state gets nothing
+function test.victor()
+    assert(SET.BARBARIAN_TRIBE_SURRENDER_ALL_CITIES == 1, "it is switched off in this database")
+    Game.SetOption(RAGING, false)
+    spared = HERO
+    wall(false)
+    local seat = Players[OTHER]:GetCapitalCity():Plot()
+    found(OTHER, at(18, 6))
+    seize(seat); seize(TOWNPLOT, TOWN); seize(TARGET)
+    turn()
+    equal(tribe().Burned, 1, "cities burned")
+    equal(#tribe().Held, 2, "cities that they hold")
+    coroutine.yield("dusk")
+    local before = Players[HERO]:GetNumNotifications()
+    local kind = defeat(HERO)
+    coroutine.yield("dawn")
+    equal(owned(HERO, {HOME, seat, TOWNPLOT}), 3, "cities of the victor")
+    equal(kingsOf(HERO, kind), 1, "kings of the victor")
+    equal(barb:GetNumCities(), 0, "cities of the barbarians")
+    if Players[HERO]:IsHuman() then equal(heard(HERO, before, "BARBARIAN_EMPIRE"), 1, "messages about the empire") end
+    state(HERO)
+end
+
+-- A captured city trains the special units of its founder with Raging Barbarians, and other cities follow the shares
+function test.special()
+    assert(SET.BARBARIAN_TRIBE_RAGING_SPECIAL_UNITS == 1, "it is switched off in this database")
+    rage(true)
+    wall(false)
+    seize(MORE[2], HERO); seize(MORE[3], RIVAL); seize(MORE[4], OTHER); seize(TOWNPLOT, TOWN)
+    turn()
+    equal(#tribe().Held, 4, "cities that they hold")
+    local cities = {}
+    for i, p in ipairs({MORE[2], MORE[3], MORE[4], TOWNPLOT, HOME}) do cities[i] = p:GetPlotCity() end
+    local function special(city, unit)   -- by the database
+        local owner = Players[city:GetOriginalOwner()]
+        if city:Plot() == HOME or owner:IsMinorCiv() then return false end
+        local u = GameInfo.Units[unit]
+        for row in GameInfo.Civilization_UnitClassOverrides({CivilizationType = GameInfo.Civilizations[owner:GetCivilizationType()].Type}) do if row.UnitType == u.Type then return u.Domain == "DOMAIN_LAND" and u.Combat > 0 end end
+        return false
+    end
+    for _, tech in ipairs({"TECH_IRON_WORKING", "TECH_STEEL", "TECH_CHIVALRY", "TECH_GUNPOWDER", "TECH_RIFLING", "TECH_COMBINED_ARMS", "TECH_MOBILE_TACTICS"}) do
+        study(tech)
+        local text = {}
+        for i, city in ipairs(cities) do
+            local unit, choices = Game.GetBarbarianNextUnit(city:GetID()), {}
+            assert(unit >= 0, "no order")
+            for u in GameInfo.Units() do
+                if special(city, u.ID) and u.DefaultUnitAI ~= "UNITAI_EXPLORE" and (not u.PrereqTech or Teams[barb:GetTeam()]:IsHasTech(id[u.PrereqTech])) and not (u.ObsoleteTech and Teams[barb:GetTeam()]:IsHasTech(id[u.ObsoleteTech])) then choices[u.ID] = true; choices.any = true end
+            end
+            text[i] = city:GetOriginalOwner() .. " " .. GameInfo.Civilizations[Players[city:GetOriginalOwner()]:GetCivilizationType()].Type:gsub("CIVILIZATION_", "") .. " " .. kindOf(unit) .. (choices.any and " (special)" or "")
+            assert(city:CanTrain(unit), "cannot train it")
+            if choices.any then assert(choices[unit], "not a special unit: " .. text[i]) else assert(not special(city, unit) , "a special unit that is obsolete or unknown: " .. text[i]) end
+        end
+        say("special: %s: %s", tech, table.concat(text, ", "))
+    end
+    Game.SetOption(RAGING, false)
+    for _, city in ipairs(cities) do assert(not special(city, Game.GetBarbarianNextUnit(city:GetID())) , "special unit in a normal game") end
+end
+
 -- ------------------------------------------------------------------ run them one after the other
 local ORDER = {"release", "birth", "ranks", "gather", "invade", "weak", "raid", "burn", "toll", "losses", "hopeless", "king", "careful", "places", "discount", "reinforce", "upgrade", "heal", "bay", "range", "home", "ransom", "warning", "kings", "together", "purge", "orphans", "minor", "kind", "overflow", "grow"}
 if GameInfo.BarbarianKings({Type = "BARBARIAN_KING_ROLLO"})() then test, ORDER = fleet, {"invade", "raid", "train", "grow"} end
@@ -2218,6 +2555,7 @@ for _, which in ipairs(KING_TEST or ORDER) do T.order[#T.order + 1] = which end
 -- The civilizations do nothing but watch, and the barbarians' cities train nobody unless a test wants that
 local function freeze(who)
     local player = Players[who]
+    if who == BARB and T.ignorant then T.ignorant() end
     if who ~= BARB then for unit in player:Units() do unit:SetMoves(0) end end
     if who == BARB and T.grow then return end
     for city in player:Cities() do city:SetProduction(who == BARB and T.train and 9999 or 0); city:SetFood(0) end

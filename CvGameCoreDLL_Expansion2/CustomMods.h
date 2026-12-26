@@ -1153,6 +1153,10 @@ enum BattleTypeTypes
 #define GD_INT_CACHE(name)        m_i##name = getDefineINT(#name); CUSTOMLOG("<Defines>: %s = %i", #name, m_i##name)
 #define GD_INT_GET(name)          GC.get##name()
 
+// The new war AI for computer players (Defines.SP_SMART_WAR_AI, 0 = off). It extends AI_SMART_V3 and SP_SMART_AI,
+// so it needs both. Off: every place that tests this runs the code from before the new war AI.
+#define SP_SMART_WAR_AI_ON        (GC.getSP_SMART_WAR_AI() > 0 && MOD_SP_SMART_AI && MOD_AI_SMART_V3)
+
 #define GD_FLOAT_DECL(name)       float m_f##name
 #define GD_FLOAT_DEF(name)        inline float get##name() { return m_f##name; }
 #define GD_FLOAT_INIT(name, def)  m_f##name(def)

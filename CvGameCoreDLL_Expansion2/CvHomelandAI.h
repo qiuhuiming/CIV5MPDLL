@@ -213,6 +213,9 @@ public:
 	bool IsAnyValidExploreMoves(const CvUnit* pUnit) const;
 	bool ExecuteSpecialExploreMove(CvUnit* pUnit, CvPlot* pPlot);
 
+	// Public upgrade test
+	static bool IsUpgradeAvailable(const CvUnit& kUnit);
+
 	// Public logging
 	void LogHomelandMessage(CvString& strMsg);
 	void LogPatrolMessage(CvString& strMsg, CvUnit* pPatrolUnit);

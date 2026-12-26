@@ -8,11 +8,13 @@
 #include "CvGameCoreUtils.h"
 #include "CvTypes.h"
 #include "CvNotifications.h"
+#include "CvSiegeLog.h"
 
 std::vector<CvBarbarianKingEntry*> CvBarbarianTribes::m_vpKingInfos;
 std::vector<BuildingTypes> CvBarbarianTribes::m_veCityBuildings;
 std::vector<BuildingTypes> CvBarbarianTribes::m_vePlunderBuildings;
 std::vector<CvBarbarianTribes::WorldDistance> CvBarbarianTribes::m_vWorldDistances;
+std::vector<std::vector<CvBarbarianTribes::ArmyLine> > CvBarbarianTribes::m_vArmies;
 std::vector<bool> CvBarbarianTribes::m_vbKingSeen;
 std::vector<CvBarbarianTribes::Tribe> CvBarbarianTribes::m_vTribes;
 std::vector<CvBarbarianTribes::Surrender> CvBarbarianTribes::m_vSurrenders;
@@ -127,6 +129,38 @@ void CvBarbarianTribes::CacheWorldDistances()
 		kWorld.iPlots = kResults.GetInt(1);
 		kWorld.iDistance = kResults.GetInt(2);
 		m_vWorldDistances.push_back(kWorld);
+	}
+}
+
+//	--------------------------------------------------------------------------------
+/// The armies of the kings (BarbarianKing_ArmyLines). The lines of a king are in the order of his rows, which decides between equals
+void CvBarbarianTribes::CacheArmies()
+{
+	m_vArmies.assign(m_vpKingInfos.size(), std::vector<ArmyLine>());
+	Database::Results kResults;
+	if(!DB.Execute(kResults, "select BarbarianKings.ID, a.rowid, a.LineType, a.Percent, Units.ID from BarbarianKing_ArmyLines a "
+	               "inner join BarbarianKings on BarbarianKings.Type = a.KingType inner join BarbarianArmyLines l on l.LineType = a.LineType "
+	               "inner join Units on Units.Type = l.UnitType where a.Percent > 0 order by BarbarianKings.ID, a.rowid, l.Position, l.rowid"))
+		return;
+	int iLastRow = -1;
+	while(kResults.Step())
+	{
+		const int iKing = kResults.GetInt(0);
+		const UnitTypes eUnit = (UnitTypes)kResults.GetInt(4);
+		const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+		if(iKing < 0 || iKing >= (int)m_vArmies.size() || pkUnit == NULL)
+			continue;
+		std::vector<ArmyLine>& vLines = m_vArmies[iKing];
+		if(vLines.empty() || kResults.GetInt(1) != iLastRow)
+		{
+			ArmyLine kLine;
+			kLine.strType = kResults.GetText(2);
+			kLine.iPercent = min(kResults.GetInt(3), 10000);
+			kLine.bSea = pkUnit->GetDomainType() == DOMAIN_SEA;
+			vLines.push_back(kLine);
+		}
+		iLastRow = kResults.GetInt(1);
+		vLines.back().veUnits.push_back(eUnit);
 	}
 }
 
@@ -345,14 +379,28 @@ int CvBarbarianTribes::GetExtraHitPoints(const CvUnit& kUnit)
 }
 
 //	--------------------------------------------------------------------------------
+/// In percent, and what each part is for. The combat preview shows them one by one
+CvBarbarianTribes::CombatModifiers CvBarbarianTribes::GetCombatModifiers(const CvUnit& kUnit, PlayerTypes eEnemy)
+{
+	CombatModifiers kModifiers;
+	const Tribe* pTribe = FindTribe(kUnit);
+	if(pTribe == NULL)
+		return kModifiers;
+	const int iLevel = GetStrengthLevel(*pTribe);
+	const int iBurned = min(iLevel, pTribe->iBurned);
+	kModifiers.iBurned = iBurned * GC.getBARBARIAN_TRIBE_BURN_STRENGTH();
+	kModifiers.iHeld = (iLevel - iBurned) * GC.getBARBARIAN_TRIBE_BURN_STRENGTH();
+	if(eEnemy != NO_PLAYER && HoldsCapitalOf(*pTribe, eEnemy))
+		kModifiers.iCapital = GC.getBARBARIAN_TRIBE_CAPITAL_MODIFIER();
+	return kModifiers;
+}
+
+//	--------------------------------------------------------------------------------
 /// In percent
 int CvBarbarianTribes::GetCombatModifier(const CvUnit& kUnit, PlayerTypes eEnemy)
 {
-	const Tribe* pTribe = FindTribe(kUnit);
-	if(pTribe == NULL)
-		return 0;
-	const bool bCapital = eEnemy != NO_PLAYER && HoldsCapitalOf(*pTribe, eEnemy);
-	return GetStrengthLevel(*pTribe) * GC.getBARBARIAN_TRIBE_BURN_STRENGTH() + (bCapital ? GC.getBARBARIAN_TRIBE_CAPITAL_MODIFIER() : 0);
+	const CombatModifiers kModifiers = GetCombatModifiers(kUnit, eEnemy);
+	return kModifiers.iBurned + kModifiers.iHeld + kModifiers.iCapital;
 }
 
 //	--------------------------------------------------------------------------------
@@ -756,15 +804,258 @@ void CvBarbarianTribes::GetUnitWeights(const CvCity& kCity, const Tribe* pTribe,
 }
 
 //	--------------------------------------------------------------------------------
+/// The same for scripts. There is nothing to weigh for a king with an army of his own, only the unit that comes next
 void CvBarbarianTribes::GetUnitWeights(const CvCity& kCity, UnitWeights avChoices[2])
 {
-	GetUnitWeights(kCity, FindTribeOfCity(kCity.GetID()), avChoices);
+	const Tribe* pTribe = FindTribeOfCity(kCity.GetID());
+	if(pTribe == NULL || !HasArmy(*pTribe))
+	{
+		GetUnitWeights(kCity, pTribe, avChoices);
+		return;
+	}
+	const UnitTypes eUnit = ChooseArmyUnit(kCity, *pTribe);
+	if(eUnit != NO_UNIT)
+		avChoices[(GC.getUnitInfo(eUnit)->GetDomainType() == DOMAIN_SEA) ? 1 : 0].push_back(std::make_pair(eUnit, 1));
+}
+
+//	--------------------------------------------------------------------------------
+//	THE ARMY OF A KING
+//	The database gives him lines of units, each with its share (BarbarianKing_ArmyLines). His cities train the line that is furthest below its
+//	share, and the last unit of it that barbarians know. No dice: everything follows from the units on the map.
+//	--------------------------------------------------------------------------------
+
+/// Do barbarians have the technologies for this unit?
+static bool IsKnown(UnitTypes eUnit)
+{
+	const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+	const CvTeamTechs* pTechs = GET_TEAM(BARBARIAN_TEAM).GetTeamTechs();
+	bool bKnown = pkUnit != NULL && pTechs->HasTech((TechTypes)pkUnit->GetPrereqAndTech());
+	for(int i = 0; bKnown && i < GC.getNUM_UNIT_AND_TECH_PREREQS(); i++)
+	{
+		bKnown = pTechs->HasTech((TechTypes)pkUnit->GetPrereqAndTechs(i));
+	}
+	return bKnown;
+}
+
+//	--------------------------------------------------------------------------------
+/// The last unit of a line that barbarians know, or NO_UNIT
+static UnitTypes GetLastKnown(const CvBarbarianTribes::ArmyLine& kLine)
+{
+	for(size_t i = kLine.veUnits.size(); i-- > 0;)
+	{
+		if(IsKnown(kLine.veUnits[i]))
+			return kLine.veUnits[i];
+	}
+	return NO_UNIT;
+}
+
+//	--------------------------------------------------------------------------------
+/// The unit types that the cities of a tribe are training
+static std::vector<UnitTypes> GetTrainees(const CvBarbarianTribes::Tribe& kTribe)
+{
+	std::vector<UnitTypes> veTrainees;
+	const std::vector<CvCity*> vpBases = CvBarbarianTribes::GetBases(kTribe);
+	for(size_t i = 0; i < vpBases.size(); i++)
+	{
+		if(vpBases[i]->isProductionUnit())
+			veTrainees.push_back(vpBases[i]->getProductionUnit());
+	}
+	return veTrainees;
+}
+
+//	--------------------------------------------------------------------------------
+/// The unit types of all troops of a tribe without the king, and of those in training
+static std::vector<UnitTypes> GetTroopTypes(const CvBarbarianTribes::Tribe& kTribe)
+{
+	std::vector<UnitTypes> veTypes = GetTrainees(kTribe);
+	int iLoop = 0;
+	CvPlayerAI& kBarbarians = GET_PLAYER(BARBARIAN_PLAYER);
+	for(const CvUnit* pUnit = kBarbarians.firstUnit(&iLoop); pUnit != NULL; pUnit = kBarbarians.nextUnit(&iLoop))
+	{
+		if(pUnit->GetBarbarianTribe() == kTribe.iKing && pUnit->IsCombatUnit() && !pUnit->isDelayedDeath() && !CvBarbarianTribes::IsKing(pUnit))
+			veTypes.push_back(pUnit->getUnitType());
+	}
+	return veTypes;
+}
+
+//	--------------------------------------------------------------------------------
+/// The line of a king's army for which a unit counts: of all that have it, the one with the highest share. -1 = none
+int CvBarbarianTribes::FindLine(const Tribe& kTribe, UnitTypes eUnit)
+{
+	const std::vector<ArmyLine>& vLines = m_vArmies[kTribe.iKing];
+	int iBest = -1;
+	for(size_t i = 0; i < vLines.size(); i++)
+	{
+		const std::vector<UnitTypes>& veUnits = vLines[i].veUnits;
+		if(std::find(veUnits.begin(), veUnits.end(), eUnit) != veUnits.end() && (iBest < 0 || vLines[i].iPercent > vLines[iBest].iPercent))
+			iBest = (int)i;
+	}
+	return iBest;
+}
+
+//	--------------------------------------------------------------------------------
+/// The lines of a king's army as they are now, in the order of the database
+std::vector<CvBarbarianTribes::ArmyLineStatus> CvBarbarianTribes::GetArmy(const Tribe& kTribe)
+{
+	std::vector<ArmyLineStatus> vArmy;
+	if(!HasArmy(kTribe))
+		return vArmy;
+	const std::vector<ArmyLine>& vLines = m_vArmies[kTribe.iKing];
+	for(size_t i = 0; i < vLines.size(); i++)
+	{
+		ArmyLineStatus kStatus;
+		kStatus.pkLine = &vLines[i];
+		kStatus.eUnit = GetLastKnown(vLines[i]);
+		vArmy.push_back(kStatus);
+	}
+
+	// Several lines can begin with the same unit, which counts for one of them. The others would stay empty and ask for it for ever, so they
+	// give their share to that one until they have a unit of their own
+	for(size_t i = 0; i < vArmy.size(); i++)
+	{
+		if(vArmy[i].eUnit == NO_UNIT)
+			continue;
+		int iLine = (int)i;
+		for(size_t j = 0; j < vArmy.size(); j++)	// from line to line, each has a higher share than the one before
+		{
+			iLine = FindLine(kTribe, vArmy[iLine].eUnit);
+		}
+		vArmy[iLine].iShare += vLines[i].iPercent;
+	}
+
+	const std::vector<UnitTypes> veTypes = GetTroopTypes(kTribe);
+	for(size_t i = 0; i < veTypes.size(); i++)
+	{
+		const int iLine = FindLine(kTribe, veTypes[i]);
+		if(iLine >= 0)
+			vArmy[iLine].iUnits++;
+	}
+	return vArmy;
+}
+
+//	--------------------------------------------------------------------------------
+/// Is this a land combat unit that only the civilization has which founded this city? The king of the tribe must have taken it, and Raging
+/// Barbarians be on, if a mod wants it. Scouts are no troops
+static bool IsSpecialUnit(const CvCity& kCity, const CvBarbarianTribes::Tribe& kTribe, UnitTypes eUnit)
+{
+	if(GC.getBARBARIAN_TRIBE_RAGING_SPECIAL_UNITS() <= 0 || !GC.getGame().isOption(GAMEOPTION_RAGING_BARBARIANS))
+		return false;
+	if(kCity.GetID() == kTribe.iCityID || std::find(kTribe.viHeld.begin(), kTribe.viHeld.end(), kCity.GetID()) == kTribe.viHeld.end())
+		return false;
+	const PlayerTypes eFounder = kCity.getOriginalOwner();
+	if(eFounder < 0 || eFounder >= MAX_MAJOR_CIVS)
+		return false;
+	const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+	if(pkUnit == NULL || pkUnit->GetCombat() <= 0 || pkUnit->GetDomainType() != DOMAIN_LAND || pkUnit->GetDefaultUnitAIType() == UNITAI_EXPLORE)
+		return false;
+	const UnitClassTypes eClass = (UnitClassTypes)pkUnit->GetUnitClassType();
+	const CvUnitClassInfo* pkClass = GC.getUnitClassInfo(eClass);
+	return pkClass != NULL && pkClass->getDefaultUnitIndex() != eUnit && GET_PLAYER(eFounder).getCivilizationInfo().getCivilizationUnits(eClass) == eUnit;
+}
+
+//	--------------------------------------------------------------------------------
+/// May this city train a unit because it belongs to the army of its king? Then it does not matter what other barbarians may train
+/// (CvPlayer::canTrain)
+bool CvBarbarianTribes::IsArmyUnit(const CvCity& kCity, UnitTypes eUnit)
+{
+	const Tribe* pTribe = kCity.isBarbarian() ? FindTribeOfCity(kCity.GetID()) : NULL;
+	if(pTribe == NULL || !HasArmy(*pTribe))
+		return false;
+	return (FindLine(*pTribe, eUnit) >= 0 || IsSpecialUnit(kCity, *pTribe, eUnit)) && IsKnown(eUnit);
+}
+
+//	--------------------------------------------------------------------------------
+/// The special unit that a captured city trains: the one of which the tribe has fewest. NO_UNIT if there is none
+UnitTypes CvBarbarianTribes::ChooseSpecialUnit(const CvCity& kCity, const Tribe& kTribe)
+{
+	const std::vector<UnitTypes> veTypes = GetTroopTypes(kTribe);
+	const CvTeamTechs* pTechs = GET_TEAM(BARBARIAN_TEAM).GetTeamTechs();
+	UnitTypes eBest = NO_UNIT;
+	int iFewest = 0;
+	for(int iUnitLoop = 0; iUnitLoop < GC.getNumUnitInfos(); iUnitLoop++)
+	{
+		const UnitTypes eUnit = (UnitTypes)iUnitLoop;
+		if(!IsSpecialUnit(kCity, kTribe, eUnit) || !IsKnown(eUnit))
+			continue;
+		const TechTypes eObsolete = (TechTypes)GC.getUnitInfo(eUnit)->GetObsoleteTech();
+		if((eObsolete != NO_TECH && pTechs->HasTech(eObsolete)) || !kCity.canTrain(eUnit))
+			continue;
+		const int iUnits = (int)std::count(veTypes.begin(), veTypes.end(), eUnit);
+		if(eBest == NO_UNIT || iUnits < iFewest)
+		{
+			eBest = eUnit;
+			iFewest = iUnits;
+		}
+	}
+	return eBest;
+}
+
+//	--------------------------------------------------------------------------------
+/// The last known unit of the line that is furthest below its share, among land units or among ships. NO_UNIT if the city can train none
+static UnitTypes ChooseLine(const CvCity& kCity, const std::vector<CvBarbarianTribes::ArmyLineStatus>& vArmy, bool bSea)
+{
+	int iUnits = 0;
+	int iShares = 0;
+	for(size_t i = 0; i < vArmy.size(); i++)
+	{
+		if(vArmy[i].pkLine->bSea == bSea && vArmy[i].eUnit != NO_UNIT)
+		{
+			iUnits += vArmy[i].iUnits;
+			iShares += vArmy[i].iShare;
+		}
+	}
+	const CvBarbarianTribes::ArmyLineStatus* pBest = NULL;
+	int iMost = 0;
+	for(size_t i = 0; i < vArmy.size(); i++)
+	{
+		const CvBarbarianTribes::ArmyLineStatus& kLine = vArmy[i];
+		if(kLine.pkLine->bSea != bSea || kLine.iShare <= 0 || !kCity.canTrain(kLine.eUnit))
+			continue;
+		const int iMissing = kLine.iShare * iUnits - kLine.iUnits * iShares;
+		if(pBest == NULL || iMissing > iMost || (iMissing == iMost && kLine.iShare > pBest->iShare))
+		{
+			pBest = &kLine;
+			iMost = iMissing;
+		}
+	}
+	return (pBest != NULL) ? pBest->eUnit : NO_UNIT;
+}
+
+//	--------------------------------------------------------------------------------
+/// What a city of a king with an army of his own trains next
+UnitTypes CvBarbarianTribes::ChooseArmyUnit(const CvCity& kCity, const Tribe& kTribe)
+{
+	const UnitTypes eSpecial = ChooseSpecialUnit(kCity, kTribe);
+	if(eSpecial != NO_UNIT)
+		return eSpecial;
+
+	const std::vector<ArmyLineStatus> vArmy = GetArmy(kTribe);
+	const UnitTypes eLand = ChooseLine(kCity, vArmy, false);
+	const UnitTypes eShip = ChooseLine(kCity, vArmy, true);
+	if(eLand == NO_UNIT || eShip == NO_UNIT)
+		return (eLand != NO_UNIT) ? eLand : eShip;
+
+	// A king on land has few ships and a king at sea few land units: the next one is of these as soon as that is not more than their share
+	const std::vector<UnitTypes> veTypes = GetTroopTypes(kTribe);
+	const bool bSeaTribe = IsSeaTribe(kTribe);
+	const int iPercent = bSeaTribe ? 100 - GC.getBARBARIAN_TRIBE_SHIP_PERCENT_SEA() : GC.getBARBARIAN_TRIBE_SHIP_PERCENT_LAND();
+	int iFew = 0;
+	for(size_t i = 0; i < veTypes.size(); i++)
+	{
+		if((GC.getUnitInfo(veTypes[i])->GetDomainType() == DOMAIN_SEA) != bSeaTribe)
+			iFew++;
+	}
+	const bool bFew = (iFew + 1) * 100 <= ((int)veTypes.size() + 1) * iPercent;
+	return (bFew != bSeaTribe) ? eShip : eLand;
 }
 
 //	--------------------------------------------------------------------------------
 /// What a barbarian city trains next
 UnitTypes CvBarbarianTribes::ChooseUnit(const CvCity& kCity, const Tribe* pTribe)
 {
+	if(pTribe != NULL && HasArmy(*pTribe))
+		return ChooseArmyUnit(kCity, *pTribe);
+
 	// Land units [0] and ships [1]
 	UnitWeights avChoices[2];
 	GetUnitWeights(kCity, pTribe, avChoices);
@@ -852,12 +1143,160 @@ int CvBarbarianTribes::CountTroopsAndTrainees(const Tribe& kTribe, const CvCity&
 }
 
 //	--------------------------------------------------------------------------------
+//	OUTDATED UNITS
+//	A tribe with all its units would keep its warriors for ever. If a mod wants it, its cities train on then, and an outdated unit leaves the
+//	game for each new one. The tribe never gets larger that way.
+//	--------------------------------------------------------------------------------
+bool CvBarbarianTribes::ReplacesOutdated(const Tribe& kTribe)
+{
+	return GC.getBARBARIAN_TRIBE_REPLACE_OUTDATED() > 0 && HasArmy(kTribe);
+}
+
+//	--------------------------------------------------------------------------------
+/// Those whose line has a newer unit that barbarians know. Whoever is in no line of the king is not outdated, and he himself never is
+std::vector<int> CvBarbarianTribes::GetOutdated(const Tribe& kTribe)
+{
+	std::vector<int> viOutdated;
+	if(!HasArmy(kTribe))
+		return viOutdated;
+	const std::vector<ArmyLine>& vLines = m_vArmies[kTribe.iKing];
+	std::vector<UnitTypes> veLastKnown;
+	for(size_t i = 0; i < vLines.size(); i++)
+	{
+		veLastKnown.push_back(GetLastKnown(vLines[i]));
+	}
+	int iLoop = 0;
+	CvPlayerAI& kBarbarians = GET_PLAYER(BARBARIAN_PLAYER);
+	for(const CvUnit* pUnit = kBarbarians.firstUnit(&iLoop); pUnit != NULL; pUnit = kBarbarians.nextUnit(&iLoop))
+	{
+		if(pUnit->GetBarbarianTribe() != kTribe.iKing || !pUnit->IsCombatUnit() || pUnit->isDelayedDeath() || IsKing(pUnit))
+			continue;
+		const int iLine = FindLine(kTribe, pUnit->getUnitType());
+		if(iLine < 0)
+			continue;
+		const std::vector<UnitTypes>& veUnits = vLines[iLine].veUnits;
+		if(std::find(veUnits.begin(), veUnits.end(), pUnit->getUnitType()) < std::find(veUnits.begin(), veUnits.end(), veLastKnown[iLine]) && veLastKnown[iLine] != NO_UNIT)
+			viOutdated.push_back(pUnit->GetID());
+	}
+	return viOutdated;
+}
+
+//	--------------------------------------------------------------------------------
+/// Has this barbarian attacked or been attacked since the last turn of the barbarians? Their cities train at the beginning of their turn
+static bool HasFought(const CvUnit& kUnit)
+{
+	bool bFought = kUnit.getNumAttacksMadeThisTurn() > 0 || kUnit.isInCombat();
+	for(int i = 0; !bFought && i < MAX_PLAYERS; i++)
+	{
+		bFought = kUnit.GetNumTimesAttackedThisTurn((PlayerTypes)i) > 0;
+	}
+	return bFought;
+}
+
+//	--------------------------------------------------------------------------------
+/// Can this city train one more? Yes below the limit, or if there is an outdated unit whose place no other trainee will take
+bool CvBarbarianTribes::HasRoomFor(const Tribe& kTribe, const CvCity& kCity)
+{
+	if(CountTroopsAndTrainees(kTribe, kCity) < GetMaxUnits())
+		return true;
+	if(!ReplacesOutdated(kTribe))
+		return false;
+	int iTroops = CountTroops(kTribe.iKing);
+	const std::vector<CvCity*> vpBases = GetBases(kTribe);
+	for(size_t i = 0; i < vpBases.size(); i++)
+	{
+		if(vpBases[i] != &kCity && vpBases[i]->isProductionUnit())
+			iTroops++;
+	}
+	return (int)GetOutdated(kTribe).size() > iTroops - GetMaxUnits();
+}
+
+//	--------------------------------------------------------------------------------
+/// The unit of this city is ready. Must it wait for its place in the tribe, because all outdated units have fought in this turn? What the
+/// city produces meanwhile is lost
+bool CvBarbarianTribes::IsTraineeWaiting(CvCity& kCity)
+{
+	const Tribe* pTribe = FindTribeOfCity(kCity.GetID());
+	const UnitTypes eUnit = kCity.getProductionUnit();
+	if(pTribe == NULL || eUnit == NO_UNIT || !ReplacesOutdated(*pTribe) || CountTroops(pTribe->iKing) < GetMaxUnits())
+		return false;
+	const std::vector<int> viOutdated = GetOutdated(*pTribe);
+	for(size_t i = 0; i < viOutdated.size(); i++)
+	{
+		if(!HasFought(*GET_PLAYER(BARBARIAN_PLAYER).getUnit(viOutdated[i])))
+			return false;
+	}
+	if(viOutdated.empty())
+		return false;
+	kCity.setUnitProduction(eUnit, kCity.getProductionNeeded(eUnit));
+	return true;
+}
+
+//	--------------------------------------------------------------------------------
+/// A new unit has joined the tribe. If they are too many now, the weakest outdated one leaves the game, and the closest to their cities among
+/// equals. Nobody has beaten it, and a campaign goes on without it
+void CvBarbarianTribes::ReplaceOutdated(int iKing, int iNewUnitID)
+{
+	Tribe* pTribe = FindTribe(iKing);
+	if(pTribe == NULL || !ReplacesOutdated(*pTribe) || CountTroops(iKing) <= GetMaxUnits())
+		return;
+
+	CvPlayerAI& kBarbarians = GET_PLAYER(BARBARIAN_PLAYER);
+	const std::vector<CvCity*> vpBases = GetBases(*pTribe);
+	const std::vector<int> viOutdated = GetOutdated(*pTribe);
+	CvUnit* pLeaver = NULL;
+	std::pair<int, int> kLowest(MAX_INT, MAX_INT);	// strength and distance
+	for(size_t i = 0; i < viOutdated.size(); i++)
+	{
+		CvUnit* pUnit = kBarbarians.getUnit(viOutdated[i]);
+		if(pUnit->GetID() == iNewUnitID || pUnit->plot() == NULL || HasFought(*pUnit))
+			continue;
+		std::pair<int, int> kValue(max(pUnit->getUnitInfo().GetCombat(), pUnit->getUnitInfo().GetRangedCombat()), MAX_INT);
+		for(size_t j = 0; j < vpBases.size(); j++)
+		{
+			kValue.second = min(kValue.second, plotDistance(pUnit->getX(), pUnit->getY(), vpBases[j]->getX(), vpBases[j]->getY()));
+		}
+		if(pLeaver == NULL || kValue < kLowest)
+		{
+			pLeaver = pUnit;
+			kLowest = kValue;
+		}
+	}
+	if(pLeaver == NULL)
+		return;
+
+	// Raiders go home when they have lost much of their strength. This is no loss
+	const int iLeaver = pLeaver->GetID();
+	const int iBase = max(pLeaver->GetBaseCombatStrength(true), pLeaver->GetBaseRangedCombatStrength());
+	const int iStrength = iBase * 100 * pLeaver->GetCurrHitPoints() / max(1, pLeaver->GetMaxHitPoints());	// as in Campaign::iStrength
+	pLeaver->kill(false);
+	pTribe = FindTribe(iKing);	// scripts run when a unit leaves, and one can keep it alive
+	if(pTribe == NULL || kBarbarians.getUnit(iLeaver) != NULL || !pTribe->kCampaign.HasUnit(iLeaver))
+		return;
+	std::vector<int>& viUnits = pTribe->kCampaign.viUnits;
+	viUnits.erase(std::remove(viUnits.begin(), viUnits.end(), iLeaver), viUnits.end());
+	pTribe->kCampaign.iStrength = max(0, pTribe->kCampaign.iStrength - iStrength);
+}
+
+//	--------------------------------------------------------------------------------
+/// What this city orders next, for scripts. NO_UNIT if it orders nobody, or if that is up to the dice
+UnitTypes CvBarbarianTribes::GetNextUnit(const CvCity& kCity)
+{
+	const Tribe* pTribe = kCity.isBarbarian() ? FindTribeOfCity(kCity.GetID()) : NULL;
+	const bool bOrders = pTribe != NULL && HasArmy(*pTribe) && HasRoomFor(*pTribe, kCity);
+	return bOrders ? ChooseArmyUnit(kCity, *pTribe) : NO_UNIT;
+}
+
+//	--------------------------------------------------------------------------------
 /// A king's city is an army camp: it trains troops and builds nothing else. A city that has lost its king trains guards for itself
 void CvBarbarianTribes::DoCityProduction(CvCity* pCity)
 {
 	const Tribe* pTribe = FindTribeOfCity(pCity->GetID());
-	const int iTroops = (pTribe != NULL) ? CountTroopsAndTrainees(*pTribe, *pCity) : CountBarbarians(*pCity->plot(), 3);
-	if(iTroops >= ((pTribe != NULL) ? GetMaxUnits() : 2 * GC.getBARBARIAN_TRIBE_GUARDS()))
+	// The engine asks twice after each unit (CvCity::popOrder and doProduction). The second time the first answer would count as a unit in
+	// training, and another line would be next. So a city goes on with what it has begun
+	if(pTribe != NULL && HasArmy(*pTribe) && pCity->isProduction())
+		return;
+	if(pTribe != NULL ? !HasRoomFor(*pTribe, *pCity) : CountBarbarians(*pCity->plot(), 3) >= 2 * GC.getBARBARIAN_TRIBE_GUARDS())
 		return;
 
 	const UnitTypes eUnit = ChooseUnit(*pCity, pTribe);
@@ -1024,8 +1463,10 @@ void CvBarbarianTribes::DoUnitTrained(const CvCity& kCity, CvUnit* pUnit)
 	// Pillaging can speed up the next one
 	if(pTribe->iCityID == kCity.GetID() && pTribe->eTrainingBoost == TRAINING_BOOST_USED)
 		FindTribe(pTribe->iKing)->eTrainingBoost = TRAINING_BOOST_NONE;
-	if(pUnit->IsCombatUnit())
-		pUnit->SetBarbarianTribe(pTribe->iKing);
+	if(!pUnit->IsCombatUnit())
+		return;
+	pUnit->SetBarbarianTribe(pTribe->iKing);
+	ReplaceOutdated(pTribe->iKing, pUnit->GetID());
 }
 
 //	--------------------------------------------------------------------------------
@@ -1360,6 +1801,9 @@ void CvBarbarianTribes::Dissolve(size_t iTribe)
 	CvPlayerAI& kBarbarians = GET_PLAYER(BARBARIAN_PLAYER);
 	const std::vector<int> viLiving = GetLiving(iKing);
 
+	const Campaign& kCampaign = m_vTribes[iTribe].kCampaign;
+	if(kCampaign.IsActive())
+		CvSiegeLog::End(CvSiegeLog::WHO_TRIBE, BARBARIAN_PLAYER, iKing, kCampaign.eEnemy, kCampaign.iCityID, (int)kCampaign.viUnits.size(), kCampaign.iStrength, 1);
 	m_vTribes.erase(m_vTribes.begin() + iTribe);
 	for(CvUnit* pUnit = kBarbarians.firstUnit(&iLoop); pUnit != NULL; pUnit = kBarbarians.nextUnit(&iLoop))
 	{
@@ -1382,7 +1826,7 @@ void CvBarbarianTribes::AddSurrender(const Tribe& kTribe, const CvUnit& kKing, P
 	kSurrender.iKing = kTribe.iKing;
 	kSurrender.eVictor = eVictor;
 	kSurrender.iCityID = iCityID;
-	if(KeepsCities())
+	if(KeepsCities() || GC.getBARBARIAN_TRIBE_SURRENDER_ALL_CITIES() > 0)
 	{
 		// Those that he has just taken are his as well
 		kSurrender.viCities = kTribe.viHeld;
@@ -1424,7 +1868,7 @@ void CvBarbarianTribes::AddSurrender(const Tribe& kTribe, const CvUnit& kKing, P
 }
 
 //	--------------------------------------------------------------------------------
-/// A player killed this unit. If it was a king, he and his city, or all that he kept, surrender once the fight is over (DoSurrenders).
+/// A player killed this unit. If it was a king, he and his city, or all that he held, surrender once the fight is over (DoSurrenders).
 void CvBarbarianTribes::DoKingBeaten(const CvUnit* pKing, PlayerTypes eVictor)
 {
 	for(size_t i = 0; i < m_vTribes.size() && pKing->getOwner() == BARBARIAN_PLAYER; i++)
@@ -1793,8 +2237,8 @@ static void UnpackTrainingBoost(CvBarbarianTribes::Tribe& kTribe)
 //	--------------------------------------------------------------------------------
 static void ReadCampaign(FDataStream& kStream, CvBarbarianTribes::Campaign& kCampaign)
 {
-	int iStrategy = CvBarbarianTribes::STRATEGY_GATHER;
-	int iPhase = CvBarbarianTribes::PHASE_MARCH;
+	int iStrategy = CvFieldArmy::STRATEGY_GATHER;
+	int iPhase = CvFieldArmy::PHASE_MARCH;
 	int iEnemy = NO_PLAYER;
 	kStream >> iStrategy >> iPhase >> iEnemy >> kCampaign.iCityID >> kCampaign.iLandMeeting >> kCampaign.iSeaMeeting >> kCampaign.iPhaseTurn >> kCampaign.iMarchUntil;
 	kStream >> kCampaign.iMeetingTurn >> kCampaign.iCommitUntil >> kCampaign.iStrength >> kCampaign.iNextTurn;

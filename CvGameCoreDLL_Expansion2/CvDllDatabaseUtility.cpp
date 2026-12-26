@@ -415,6 +415,7 @@ bool CvDllDatabaseUtility::PrefetchGameData()
 	PrefetchCollection(CvBarbarianTribes::GetKingInfos(), "BarbarianKings");
 	CvBarbarianTribes::CacheCityBuildings();
 	CvBarbarianTribes::CacheWorldDistances();
+	CvBarbarianTribes::CacheArmies();
 
 	//Civilizations - must be after buildings and units
 	PrefetchCollection(GC.getCivilizationInfo(), "Civilizations");

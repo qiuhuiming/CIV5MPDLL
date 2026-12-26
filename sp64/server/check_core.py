@@ -95,9 +95,11 @@ def play(a, folder, result):
     if a.steps < 0 or start + a.steps > 2147483647 or a.timeout <= 0:
         raise ValueError('expected a non-negative step count, 32-bit target and positive timeout')
     cmd = [sys.executable, '-B', HERE / 'run_server.py', *scenario,
-           '--turns', str(start + a.steps), '--idle-updates', '0', '--dll-log-flags', '0',
+           '--turns', str(start + a.steps), '--idle-updates', '0', '--dll-log-flags', '1' if a.ai_logs else '0',
            '--run', run, '--bin', a.bin, '--core', core, '--db', a.db, '--game-dir', a.game_dir,
            '--loc-db', 'none', '--save-mods', 'none', '--fail-on-unserved', '--timeout', str(a.timeout)]
+    if a.ai_logs:
+        cmd.append('--dll-logs')
     for flag, files in [('--lua-probe', a.setup), ('--lua-test', a.check)]:
         for i, source in enumerate(files):
             local = folder / f'{flag[2:]}-{i}.lua'
@@ -147,6 +149,7 @@ def main():
     ap.add_argument('--player', choices=['external', 'opening'], help='human slot with external choices or a sample opening policy')
     ap.add_argument('--setup', type=Path, action='append', default=[], help='trusted Lua file before autoplay, repeatable')
     ap.add_argument('--check', type=Path, action='append', default=[], help='trusted Lua file after autoplay, repeatable')
+    ap.add_argument('--ai-logs', action='store_true', help='write AI logs including Logs/MilitaryDecisions.csv')
     ap.add_argument('--timeout', type=int, default=120, help='server timeout in seconds')
     ap.add_argument('--runs', type=Path, default=Path(tempfile.gettempdir()), help='parent for unique run directories')
     a = ap.parse_args()

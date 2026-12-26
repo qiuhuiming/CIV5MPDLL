@@ -4,7 +4,8 @@
 	A camp can turn into a barbarian city, and every such city has a king of its own. The troops that it trains are his
 	tribe. They follow him (CvBarbarianTribeAI), and no other barbarian does. Whoever beats the king in battle gets him
 	and his city. Whoever takes the city gets the king. Without him the tribe falls apart.
-	If kings keep the cities that they take (KeepsCities), the victor gets those as well.
+	If kings keep the cities that they take (KeepsCities), the victor gets those as well, and in other games if a mod wants it.
+	A king can have an army of his own (BarbarianKing_ArmyLines): lines of units, each with its share. His cities train by it.
 
 	Part of every game whose mods fill the BarbarianKings table. Without a row in it nothing here does anything.
 	------------------------------------------------------------------------------------------------------- */
@@ -15,6 +16,7 @@
 
 #include "CvPlot.h"
 #include "CvInfos.h"
+#include "CvFieldArmy.h"
 
 //!  \brief One row of the BarbarianKings table: a king who appears at most once per game
 class CvBarbarianKingEntry : public CvBaseInfo
@@ -43,37 +45,11 @@ private:
 class CvBarbarianTribes
 {
 public:
-	// What a tribe is up to
-	enum Strategy
-	{
-		STRATEGY_GATHER,		// its troops gather at home
-		STRATEGY_RAID,			// they pillage the land around a city
-		STRATEGY_INVADE,		// they take one city of a civilization or city-state after the other
-	};
-	enum Phase
-	{
-		PHASE_MARCH,			// the troops go to the meeting place and wait there for the others
-		PHASE_ATTACK,
-	};
-	struct Campaign
-	{
-		Strategy eStrategy = STRATEGY_GATHER;
-		Phase ePhase = PHASE_MARCH;
-		PlayerTypes eEnemy = NO_PLAYER;
-		int iCityID = -1;				// the city of the enemy that they are after
-		int iLandMeeting = -1;			// plot where those on land meet, -1 = none go on land
-		int iSeaMeeting = -1;			// plot where the ships meet, -1 = no ships
-		int iPhaseTurn = 0;				// turn when the phase began
-		int iMarchUntil = 0;			// whoever is not at the meeting place by then is stuck
-		int iMeetingTurn = -1;			// turn when half of the troops had come to the meeting place
-		int iCommitUntil = 0;			// an invasion is not given up before this turn
-		int iStrength = 0;				// of the troops when they left, in hundredths
-		int iNextTurn = 0;				// no new campaign before this turn
-		std::vector<int> viUnits;		// the troops, without the king
-
-		bool IsActive() const { return eStrategy != STRATEGY_GATHER; }
-		bool HasUnit(int iUnitID) const { return std::find(viUnits.begin(), viUnits.end(), iUnitID) != viUnits.end(); }
-	};
+	// What a tribe is up to: its campaign is the plan of a field army (CvFieldArmy.h). The king leads it, and the cities that they go for
+	// are those of civilizations and city-states
+	typedef CvFieldArmy Campaign;
+	typedef CvFieldArmy::Strategy Strategy;
+	typedef CvFieldArmy::Phase Phase;
 	// Pillaging speeds up every unit of the king's own city once
 	enum TrainingBoost
 	{
@@ -100,6 +76,7 @@ public:
 	static std::vector<CvBarbarianKingEntry*>& GetKingInfos() { return m_vpKingInfos; }
 	static void CacheCityBuildings();
 	static void CacheWorldDistances();
+	static void CacheArmies();
 	static int FindKingInfo(uint uiHash);
 	static uint GetKingHash(int iKing);
 
@@ -120,6 +97,13 @@ public:
 
 	// What its members are better at than other barbarians
 	static int GetExtraHitPoints(const CvUnit& kUnit);
+	struct CombatModifiers
+	{
+		int iBurned = 0;	// for cities that they burned
+		int iHeld = 0;		// for cities that they hold, if the king keeps his cities
+		int iCapital = 0;	// for the capital of the enemy
+	};
+	static CombatModifiers GetCombatModifiers(const CvUnit& kUnit, PlayerTypes eEnemy);
 	static int GetCombatModifier(const CvUnit& kUnit, PlayerTypes eEnemy);
 	static int GetCityAttackModifier(const CvUnit& kUnit, PlayerTypes eCityOwner);
 	static int GetMaxUnits();
@@ -129,9 +113,29 @@ public:
 	typedef std::vector<std::pair<UnitTypes, int> > UnitWeights;
 	static void GetUnitWeights(const CvCity& kCity, UnitWeights avChoices[2]);
 
+	// The army of a king, if a mod gives him one: lines of units from the oldest to the newest, each with its share
+	struct ArmyLine
+	{
+		CvString strType;
+		int iPercent = 0;
+		bool bSea = false;
+		std::vector<UnitTypes> veUnits;
+	};
+	struct ArmyLineStatus
+	{
+		const ArmyLine* pkLine = NULL;
+		UnitTypes eUnit = NO_UNIT;		// the last one that barbarians know
+		int iShare = 0;					// in percent, with those of the lines that count for this one at the moment
+		int iUnits = 0;					// those of the tribe, with those in training
+	};
+	static std::vector<ArmyLineStatus> GetArmy(const Tribe& kTribe);
+	static UnitTypes GetNextUnit(const CvCity& kCity);
+	static bool IsArmyUnit(const CvCity& kCity, UnitTypes eUnit);
+
 	static void BeginTurn();
 	static void DoCities();
 	static void DoCityProduction(CvCity* pCity);
+	static bool IsTraineeWaiting(CvCity& kCity);
 	static void DoCaptured(int iKing);
 	static void DoSurrenders();
 	static void FinishOrder();
@@ -162,7 +166,7 @@ private:
 		int iKing;
 		PlayerTypes eVictor;
 		int iCityID;
-		std::vector<int> viCities;		// the others that he held, if he kept those that he took
+		std::vector<int> viCities;		// the others that he held, if the victor gets them too
 		int iX;
 		int iY;
 		int iCombat;
@@ -189,6 +193,14 @@ private:
 	static void AddCityBuildings(CvCity& kCity);
 	static void GetUnitWeights(const CvCity& kCity, const Tribe* pTribe, UnitWeights avChoices[2]);
 	static UnitTypes ChooseUnit(const CvCity& kCity, const Tribe* pTribe);
+	static bool HasArmy(const Tribe& kTribe) { return kTribe.iKing < (int)m_vArmies.size() && !m_vArmies[kTribe.iKing].empty(); }
+	static int FindLine(const Tribe& kTribe, UnitTypes eUnit);
+	static UnitTypes ChooseSpecialUnit(const CvCity& kCity, const Tribe& kTribe);
+	static UnitTypes ChooseArmyUnit(const CvCity& kCity, const Tribe& kTribe);
+	static bool ReplacesOutdated(const Tribe& kTribe);
+	static std::vector<int> GetOutdated(const Tribe& kTribe);
+	static void ReplaceOutdated(int iKing, int iNewUnitID);
+	static bool HasRoomFor(const Tribe& kTribe, const CvCity& kCity);
 	static int CountTroops(int iKing, int* piShips = NULL);
 	static int CountTroopsAndTrainees(const Tribe& kTribe, const CvCity& kCity);
 	static void AddFreeUnit(const Tribe& kTribe);
@@ -215,6 +227,7 @@ private:
 	static std::vector<BuildingTypes> m_veCityBuildings;
 	static std::vector<BuildingTypes> m_vePlunderBuildings;
 	static std::vector<WorldDistance> m_vWorldDistances;
+	static std::vector<std::vector<ArmyLine> > m_vArmies;	// one for each king, empty = he has no army of his own
 	static std::vector<bool> m_vbKingSeen;
 	static std::vector<Tribe> m_vTribes;
 	static std::vector<Surrender> m_vSurrenders;

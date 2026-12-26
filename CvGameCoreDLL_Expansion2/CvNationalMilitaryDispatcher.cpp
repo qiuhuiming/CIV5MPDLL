@@ -11,6 +11,7 @@
 #include "CvPlayer.h"
 #include "CvUnit.h"
 #include "CvPlot.h"
+#include "CvCivArmies.h"
 #include "CvMap.h"
 #include "CvGameCoreUtils.h"
 #include "CvTypes.h"
@@ -92,6 +93,7 @@ bool CvNationalMilitaryDispatcher::IsUnitAvailable(CvUnit* pUnit) const
 {
 	if (pUnit == NULL) return false;
 	if (pUnit->IsDead()) return false;
+	if (CvCivArmies::IsCommanded(*pUnit)) return false;
 	if (pUnit->HasProvinceOrder()) return false;
 	if (!pUnit->IsCombatUnit()) return false;
 	if (pUnit->getDomainType() != DOMAIN_LAND) return false;
@@ -118,6 +120,7 @@ bool CvNationalMilitaryDispatcher::IsShipAvailable(CvUnit* pUnit) const
 {
 	if (pUnit == NULL) return false;
 	if (pUnit->IsDead()) return false;
+	if (CvCivArmies::IsCommanded(*pUnit)) return false;
 	if (pUnit->HasProvinceOrder()) return false;
 	if (!pUnit->IsCombatUnit()) return false;
 	if (pUnit->getDomainType() != DOMAIN_SEA) return false;
@@ -777,6 +780,7 @@ void CvNationalMilitaryDispatcher::ReturnIdleGarrison(void)
 	for (CvUnit* pUnit = m_pPlayer->firstUnit(&iLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iLoop))
 	{
 		if (pUnit->IsDead()) continue;
+		if (CvCivArmies::IsCommanded(*pUnit)) continue;
 		if (pUnit->HasProvinceOrder()) continue;
 		if (!pUnit->IsCombatUnit()) continue;
 

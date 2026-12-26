@@ -15,6 +15,7 @@
 #include "CvLuaPlot.h"
 #include "CvLuaUnit.h"
 #include "../CvBarbarianTribes.h"
+#include "../CvMilitaryAI.h"
 #include "../CvMinorCivAI.h"
 #include "../CvUnitCombat.h"
 #include "../CvPromotionRank.h"
@@ -287,6 +288,9 @@ void CvLuaUnit::PushMethods(lua_State* L, int t)
 	Method(IsBarbarian);
 	Method(GetBarbarianTribe);
 	Method(SetBarbarianTribe);
+	Method(GetBarbarianTribeCombatModifiers);
+	Method(GetFieldArmy);
+	Method(GetNearbyEnemyStrengthBonus);
 
 	Method(IsHuman);
 	Method(VisibilityRange);
@@ -2430,6 +2434,44 @@ int CvLuaUnit::lSetBarbarianTribe(lua_State* L)
 		pkUnit->SetBarbarianTribe(iKing);
 
 	lua_pushboolean(L, bResult);
+	return 1;
+}
+//------------------------------------------------------------------------------
+//int GetFieldArmy();
+// The ID of the field army that commands the unit (Player:GetFieldArmies), or 0. For tests: with the new war AI off it returns nothing
+int CvLuaUnit::lGetFieldArmy(lua_State* L)
+{
+	CvUnit* pkUnit = GetInstance(L);
+	if(!SP_SMART_WAR_AI_ON)
+		return 0;
+
+	const CvCivArmy* pkArmy = GET_PLAYER(pkUnit->getOwner()).GetMilitaryAI()->GetArmies()->FindOfUnit(pkUnit->GetID());
+	lua_pushinteger(L, (pkArmy != NULL) ? pkArmy->iID : 0);
+	return 1;
+}
+//------------------------------------------------------------------------------
+//int, int, int GetBarbarianTribeCombatModifiers(CyUnit* pOtherUnit);
+// What its tribe adds to the strength of the unit against this other one, in percent: for the cities that they burned, for those that they
+// hold, and for holding the capital of its owner. Without another unit, as when a city shoots at this one, the last is 0, because the game
+// does not count it then
+int CvLuaUnit::lGetBarbarianTribeCombatModifiers(lua_State* L)
+{
+	CvUnit* pkUnit = GetInstance(L);
+	const CvUnit* pkOther = CvLuaUnit::GetInstance(L, 2, false);
+	const CvBarbarianTribes::CombatModifiers kModifiers = CvBarbarianTribes::GetCombatModifiers(*pkUnit, (pkOther != NULL) ? pkOther->getOwner() : NO_PLAYER);
+
+	lua_pushinteger(L, kModifiers.iBurned);
+	lua_pushinteger(L, kModifiers.iHeld);
+	lua_pushinteger(L, kModifiers.iCapital);
+	return 3;
+}
+//------------------------------------------------------------------------------
+//int GetNearbyEnemyStrengthBonus();
+// The part of GetBaseCombatStrength that comes from the enemies around the unit (NearbyEnemyStrengthPercent in UnitPromotions)
+int CvLuaUnit::lGetNearbyEnemyStrengthBonus(lua_State* L)
+{
+	CvUnit* pkUnit = GetInstance(L);
+	lua_pushinteger(L, pkUnit->GetNearbyEnemyStrengthBonus());
 	return 1;
 }
 

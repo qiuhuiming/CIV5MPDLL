@@ -201,6 +201,9 @@ protected:
 	static int lIsBarbarian(lua_State* L);
 	static int lGetBarbarianTribe(lua_State* L);
 	static int lSetBarbarianTribe(lua_State* L);
+	static int lGetBarbarianTribeCombatModifiers(lua_State* L);
+	static int lGetFieldArmy(lua_State* L);
+	static int lGetNearbyEnemyStrengthBonus(lua_State* L);
 
 	static int lIsHuman(lua_State* L);
 	static int lVisibilityRange(lua_State* L);

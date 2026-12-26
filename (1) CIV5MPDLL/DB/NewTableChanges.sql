@@ -155,6 +155,24 @@ CREATE TABLE IF NOT EXISTS BarbarianKing_UnitClassWeights (
     Percent integer NOT NULL default 100
 );
 
+-- A line of units, from the oldest to the newest. All its units are for land, or all of them are ships.
+CREATE TABLE IF NOT EXISTS BarbarianArmyLines (
+    LineType text NOT NULL,
+    Position integer NOT NULL,
+    UnitType text NOT NULL references Units(Type)
+);
+
+-- The army of a king. His cities train the line that is furthest below its share, and the last unit of it whose technology barbarians
+-- know. Percent counts among his land units or among his ships, depending on the units of the line. A line without a known unit is left
+-- out, and the others share its part. Such an army needs no resources, buildings or projects, and it does not matter what other barbarians
+-- may train (Units.BarbarianCanTrait, Civilization_UnitClassOverrides). BarbarianKing_UnitClassWeights is not used for him.
+-- A king without a row trains what other barbarians may train, as BarbarianKing_UnitClassWeights says.
+CREATE TABLE IF NOT EXISTS BarbarianKing_ArmyLines (
+    KingType text NOT NULL references BarbarianKings(Type),
+    LineType text NOT NULL,
+    Percent integer NOT NULL
+);
+
 -- Combat strength in percent that all units have against barbarians with the game option Raging Barbarians (25 in the original game).
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_RAGING_COMBAT_MODIFIER', 25);
 
@@ -188,6 +206,9 @@ INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_MAX_UNITS', 20);
 -- So many of them are ships if the city is on the coast: for a king on land, and for a king at sea.
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_SHIP_PERCENT_LAND', 25);
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_SHIP_PERCENT_SEA', 75);
+-- 1 = the cities of a king with rows in BarbarianKing_ArmyLines train on when he has all his units, as long as one of them is not the last
+-- known one of its line. When the new unit is ready, the weakest of those leaves the game, but none that has fought in this turn.
+INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_REPLACE_OUTDATED', 0);
 -- So many of them always stay by each of their cities, and fight enemies this close to it.
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_GUARDS', 2);
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_GUARD_RANGE', 5);
@@ -211,6 +232,12 @@ INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_BURN_MAX_LEVEL', 5);
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_RAGING_KEEPS_CITIES', 0);
 -- In such a game so many of them stay by each city that they took, and BARBARIAN_TRIBE_GUARDS only by the king's own.
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_HELD_GUARDS', 1);
+-- 1 = whoever defeats the king or takes his own city gets all cities of the tribe in every game, not only if kings keep
+-- their cities (BARBARIAN_TRIBE_RAGING_KEEPS_CITIES). In other games these are the ones that nobody can burn, such as original capitals.
+INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_SURRENDER_ALL_CITIES', 0);
+-- 1 = with the game option Raging Barbarians a city that a king with rows in BarbarianKing_ArmyLines took trains the special land combat
+-- units of the civilization that founded it, if barbarians know the technology and it does not make them obsolete.
+INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_RAGING_SPECIAL_UNITS', 0);
 -- They hold the original capital of a civilization, and train troops there. Combat strength in percent against its founder meanwhile.
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_TRIBE_CAPITAL_MODIFIER', 50);
 -- Units that join them for each city that they take, and for the first improvement or trade route that they pillage in a turn.
@@ -290,6 +317,65 @@ INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_SIEGE_EMPIRE_PERCENT', 100);
 -- One that is this close to a city of theirs is a threat, and its value is multiplied by this percentage.
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_SIEGE_THREAT_RANGE', 8);
 INSERT INTO Defines(Name, Value) VALUES('BARBARIAN_SIEGE_THREAT_PERCENT', 150);
+
+-- 1 = computer players use the new war AI: they plan their army, count losses, group before a siege, defend taken cities, rebuild and
+-- end wars that lead nowhere. It needs AI_SMART_V3 and SP_SMART_AI, and with it Super Power gives them no free troops or unit
+-- conversions in war. 0 = the AI from before. It can be changed between two sessions of a running game, but in multiplayer all players
+-- need the same value.
+INSERT INTO Defines(Name, Value) VALUES('SP_SMART_WAR_AI', 0);
+
+-- The armies of computer players that use the new war AI (SP_SMART_WAR_AI). With it off none of these numbers is read. An army meets out of
+-- range of a city, marches together, shoots first and storms in one turn. All distances are in tiles, all turns in game turns.
+-- A barbarian king with a city or troops that they know of, this close to one of their cities, counts as a front when they plan their army.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_TRIBE_FRONT_RANGE', 12);
+-- An army meets this far from the city, and waits there this many turns for its last units (scaled with the game speed).
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MEETING_DISTANCE', 4);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MEETING_TURNS', 3);
+-- The fewest units for a siege, and for a raid.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MIN_UNITS', 6);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_MIN_UNITS', 4);
+-- An army sets out for a city only if it expects to take it within this many turns.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SIEGE_TURNS', 8);
+-- Defenders and loot this close to a city belong to it. No target is farther away than the second number, along the way.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_DEFENSE_RANGE', 3);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RANGE', 20);
+-- A unit leaves the front below the first percentage of its hit points and comes back from the second.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RETREAT_PERCENT', 35);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RETURN_PERCENT', 70);
+-- They storm when their blows add up to this percentage of the hit points that the city has left.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_ASSAULT_SURPLUS', 110);
+-- Only units above this percentage of their hit points strike at other units.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_STRIKE_MIN_PERCENT', 33);
+-- Defenders to expect at a city of another civilization that they do not see at the moment.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_GUARDS_EXPECTED', 2);
+-- How many sieges one player may estimate in a turn. Each costs time.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MAX_ESTIMATES', 12);
+-- 1 = a siege of a barbarian king's city goes as such an army, if it expects to take the city within SP_ARMY_KING_SIEGE_TURNS turns (fewer =
+-- fewer sieges). 0 = as an ordinary operation.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_KING_HUNTS', 1);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_KING_SIEGE_TURNS', 6);
+-- An army goes home when it has not taken its city after this many turns, or when less than this percentage of its strength is left.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MAX_TURNS', 30);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_LOSS_PERCENT', 50);
+-- 1 = attacks on land against cities of other civilizations go as such armies, and a civilization has at most SP_ARMY_MAX at the same time.
+-- 0 = as ordinary operations.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_WARS', 1);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_MAX', 2);
+-- An army that attacks goes home when the city has lost no hit points for this many turns.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_STALL_TURNS', 6);
+-- Fresh troops join an army in groups of at least this many units.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_REINFORCE_UNITS', 3);
+-- 1 = Super Power gives units that computer players train no free promotions, and does not kill units of a weak computer player that nobody
+-- sees. 0 = it does.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_NO_FREE_PROMOTIONS', 1);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_NO_UNIT_CULL', 1);
+-- 1 = a civilization at war that can take no city may send an army to pillage. It goes home when less than this percentage of its strength is
+-- left, or after this many turns.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAIDS', 1);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_HOME_PERCENT', 50);
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_TURNS', 10);
+-- 0 = no ships in armies. 1 = ships help an army on land against a city on the coast. 2 = armies also cross the sea.
+INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SHIPS', 2);
 
 -- What kings can do. Nothing here is limited to them.
 -- Base combat strength grows by this percentage of the summed base strength of all visible enemy units within this range.

@@ -23,6 +23,7 @@
 #include "CvEconomicAI.h"
 #include "CvDiplomacyAIEnums.h"
 #include "CvMilitaryAI.h"
+#include "CvSiegeLog.h"
 #include "CvEnumSerialization.h"
 #include "FStlContainerSerialization.h"
 #include "CvDiplomacyAI.h"
@@ -234,6 +235,32 @@ int CvAIOperation::GetGatherTolerance(CvArmyAI* pArmy, CvPlot* pPlot) const
 	else
 	{
 		int iRange = OperationalAIHelpers::GetGatherRangeForXUnits(iNumUnits);
+		if(SP_SMART_WAR_AI_ON && GET_PLAYER(m_eOwner).isMajorCiv() && !GET_PLAYER(m_eOwner).isHuman())
+		{
+			// Count usable hexes around the muster point, not repeated copies of the center.
+			const bool bNaval = IsMixedLandNavalOperation() || IsAllNavalOperation();
+			const bool bCoastalOnly = bNaval && !pArmy->IsAllOceanGoing();
+			for(int iX = -iRange; iX <= iRange; ++iX)
+			{
+				for(int iY = -iRange; iY <= iRange; ++iY)
+				{
+					CvPlot* pNearby = plotXYWithRangeCheck(pPlot->getX(), pPlot->getY(), iX, iY, iRange);
+					if(!pNearby)
+						continue;
+
+					pCell = pMap->GetCell(pNearby->GetPlotIndex());
+					if(!pCell->IsRevealed() || !pCell->CanUseForOperationGatheringCheckWater(bNaval) ||
+						(bCoastalOnly && pCell->IsOcean()))
+						continue;
+
+					if(++iValidPlotsNearby > iNumUnits)
+						return iRange;
+				}
+			}
+			// Large formations can already have a normal radius of four.
+			return max(iRange, 3);
+		}
+
 		for(int iX = -iRange; iX <= iRange; iX++)
 		{
 			for(int iY = -iRange; iY <= iRange; iY++)
@@ -864,6 +891,11 @@ void CvAIOperation::Kill(AIOperationAbortReason eReason)
 		m_eAbortReason = eReason;
 	}
 
+	// A siege of a king's city that ends here and not in CvMilitaryAI::ReviewBarbarianSiege, which has a line of its own
+	if(m_iSiegeTurn >= 0)
+	{
+		CvSiegeLog::End(CvSiegeLog::WHO_OPERATION, eOwner, iID, m_eEnemy, -1, 0, 0, 10 + (int)m_eAbortReason);
+	}
 	LogOperationEnd();
 	Uninit();
 	GET_PLAYER(eOwner).deleteAIOperation(iID);
@@ -1703,6 +1735,40 @@ static CvUnit* GetClosestUnit(CvOperationSearchUnitList& kSearchList, CvPlot* pk
 	return pkBestUnit;
 }
 
+/// Rank a naval siege's recruits by the same known ways as the military choice. This scratch owner
+/// leaves an interrupted army's live route cache intact. The actual move still needs an engine path.
+static CvUnit* GetClosestKnownUnit(CvPlayer& kPlayer, const CvOperationSearchUnitList& kSearchList, const CvPlot* pMuster, const CvPlot* pTarget)
+{
+	CvCivArmies kRoutes;
+	kRoutes.Init(&kPlayer);
+	const FieldArmy::Scope kScope(kRoutes);
+	CvUnit* pBest = NULL;
+	int iBest = MAX_INT;
+	int iBatch = 0;
+	for(CvOperationSearchUnitList::const_iterator it = kSearchList.begin(); it != kSearchList.end(); ++it)
+	{
+		CvUnit* pUnit = it->GetUnit();
+		const int iHere = pUnit->plot()->GetPlotIndex();
+		if(iBatch++ == 8)
+		{
+			FieldArmy::ForgetWays(kRoutes.GetTurn());
+			iBatch = 1;
+		}
+		const CvPlot* pGoal = pMuster != NULL ? pMuster : pTarget;
+		if(pGoal == NULL || !kRoutes.KnowsPlot(*pGoal))
+			continue;
+		const int iCost = FieldArmy::GetWay(*pUnit, *pGoal)[iHere];
+		if(iCost < 0 || iCost > iBest || (iCost == iBest && pBest != NULL && pUnit->GetID() >= pBest->GetID()))
+			continue;
+		if(pTarget != NULL && pTarget != pGoal && (!kRoutes.KnowsPlot(*pTarget) || FieldArmy::GetWay(*pUnit, *pTarget)[iHere] < 0))
+			continue;
+		pBest = pUnit;
+		iBest = iCost;
+	}
+	FieldArmy::ForgetWays(kRoutes.GetTurn());
+	return pBest;
+}
+
 /// Find a unit from our reserves that could serve in this operation
 bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPlot* pMusterPlot, CvPlot* pTargetPlot, bool* bRequired)
 {
@@ -1717,11 +1783,28 @@ bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPl
 	*bRequired = true;
 
 	const bool bBarbarianSiege = IsBarbarianSiege();
-	const int iSpareLandUnits = bBarbarianSiege ? ownerPlayer.GetMilitaryAI()->GetNumSpareLandUnits() : 0;
-	const std::vector<int> viCityGuards = bBarbarianSiege ? ownerPlayer.GetMilitaryAI()->GetCityGuards() : std::vector<int>();
+	CvMilitaryAI& kMilitary = *ownerPlayer.GetMilitaryAI();
+	const int iType = GetOperationType();
+	const bool bSeaHunt = iType == AI_OPERATION_NAVAL_ATTACK && bBarbarianSiege && SP_SMART_WAR_AI_ON &&
+	        GC.getSP_ARMY_KING_HUNTS() > 0 && CvCivArmies::IsActive(ownerPlayer) && CvMilitaryAI::PlansBarbarianSieges();
+	// This includes replacements for an operation begun before enabling fleets.
+	const bool bNavalSiege = bSeaHunt || ((iType == AI_OPERATION_NAVAL_ATTACK || iType == AI_OPERATION_PURE_NAVAL_CITY_ATTACK) &&
+	        m_eEnemy >= 0 && m_eEnemy < MAX_MAJOR_CIVS && kMilitary.UsesWarArmies() &&
+	        GET_TEAM(ownerPlayer.getTeam()).isAtWar(GET_PLAYER(m_eEnemy).getTeam()));
+	std::vector<int> viNavalRecruits;
+	if(bNavalSiege)
+	{
+		const CvPlot* pGoal = GetTargetPlot();
+		if(pGoal != NULL && kMilitary.GetArmies()->KnowsPlot(*pGoal) && pGoal->getPlotCity() != NULL &&
+		        kMilitary.GetArmies()->FindOfTarget(*pGoal->getPlotCity()) != NULL)
+			return false;
+		kMilitary.GetNavalRecruits(viNavalRecruits);
+	}
+	const int iSpareLandUnits = bBarbarianSiege ? kMilitary.GetNumSpareLandUnits(bSeaHunt) : 0;
+	const std::vector<int> viCityGuards = bBarbarianSiege ? kMilitary.GetCityGuards(bSeaHunt) : std::vector<int>();
 
 	// All naval operation targeting a city?   Change target
-	if (pTargetToUse && !pTargetToUse->isWater() && IsAllNavalOperation())
+	if (!bNavalSiege && pTargetToUse && !pTargetToUse->isWater() && IsAllNavalOperation())
 	{
 		pTargetToUse = ownerPlayer.GetMilitaryAI()->GetCoastalPlotAdjacentToTarget(pTargetToUse, pThisArmy);
 	}
@@ -1738,6 +1821,8 @@ bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPl
 			int iLoop = 0;
 			for(CvUnit* pLoopUnit = ownerPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = ownerPlayer.nextUnit(&iLoop))
 			{
+				if(bNavalSiege && !std::binary_search(viNavalRecruits.begin(), viNavalRecruits.end(), pLoopUnit->GetID()))
+					continue;
 				const UnitAITypes eLoopUnitAIType = pLoopUnit->AI_getUnitAIType();
 
 				// A siege of barbarians leaves enough troops at home and in a war
@@ -1805,11 +1890,13 @@ bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPl
 			{
 				CvOperationSearchUnitList kStrongestList;
 				GetStrongestUnits(kSearchList, kStrongestList);
-				pBestUnit = GetClosestUnit(kStrongestList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
+				pBestUnit = bNavalSiege ? GetClosestKnownUnit(ownerPlayer, kStrongestList, pMusterPlot, NeedToCheckPathToTarget() ? pTargetToUse : NULL) :
+				        GetClosestUnit(kStrongestList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
 			}
 			if(pBestUnit == NULL)
 			{
-				pBestUnit = GetClosestUnit(kSearchList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
+				pBestUnit = bNavalSiege ? GetClosestKnownUnit(ownerPlayer, kSearchList, pMusterPlot, NeedToCheckPathToTarget() ? pTargetToUse : NULL) :
+				        GetClosestUnit(kSearchList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
 			}
 
 			// Did we find one?
@@ -1831,6 +1918,8 @@ bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPl
 			// Loop again this time through secondary units
 			for(CvUnit* pLoopUnit = ownerPlayer.firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = ownerPlayer.nextUnit(&iLoop))
 			{
+				if(bNavalSiege && !std::binary_search(viNavalRecruits.begin(), viNavalRecruits.end(), pLoopUnit->GetID()))
+					continue;
 				const UnitAITypes eLoopUnitAIType = pLoopUnit->AI_getUnitAIType();
 
 				// A siege of barbarians leaves enough troops at home and in a war
@@ -1898,11 +1987,13 @@ bool CvAIOperation::FindBestFitReserveUnit(OperationSlot thisOperationSlot, CvPl
 			{
 				CvOperationSearchUnitList kStrongestList;
 				GetStrongestUnits(kSearchList, kStrongestList);
-				pBestUnit = GetClosestUnit(kStrongestList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
+				pBestUnit = bNavalSiege ? GetClosestKnownUnit(ownerPlayer, kStrongestList, pMusterPlot, NeedToCheckPathToTarget() ? pTargetToUse : NULL) :
+				        GetClosestUnit(kStrongestList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
 			}
 			if(pBestUnit == NULL)
 			{
-				pBestUnit = GetClosestUnit(kSearchList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
+				pBestUnit = bNavalSiege ? GetClosestKnownUnit(ownerPlayer, kSearchList, pMusterPlot, NeedToCheckPathToTarget() ? pTargetToUse : NULL) :
+				        GetClosestUnit(kSearchList, pMusterPlot, pTargetToUse, NeedToCheckPathToTarget());
 			}
 
 			// Did we find one?
@@ -3027,7 +3118,7 @@ CvUnit* CvAIEscortedOperation::FindBestCivilian()
 		{
 			if(pLoopUnit->AI_getUnitAIType() == m_eCivilianType)
 			{
-				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX)
+				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(*pLoopUnit))
 				{
 					return pLoopUnit;
 				}
@@ -3505,7 +3596,7 @@ CvUnit* CvAIOperationQuickColonize::FindBestCivilian()
 		{
 			if(pLoopUnit->AI_getUnitAIType() == m_eCivilianType)
 			{
-				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX)
+				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(*pLoopUnit))
 				{
 					return pLoopUnit;
 				}
@@ -3997,7 +4088,7 @@ CvUnit* CvAINavalOperation::FindInitialUnit()
 				CvUnitEntry* pkUnitEntry = GC.getUnitInfo(pLoopUnit->getUnitType());
 				if(pkUnitEntry && pkUnitEntry->GetUnitAIType(UNITAI_ATTACK_SEA))
 				{
-					if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX)
+					if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(*pLoopUnit))
 					{
 						return pLoopUnit;
 					}
@@ -5264,7 +5355,7 @@ CvUnit* CvAINavalEscortedOperation::FindBestCivilian()
 		{
 			if(pLoopUnit->AI_getUnitAIType() == m_eCivilianType)
 			{
-				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX)
+				if(pLoopUnit->getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(*pLoopUnit))
 				{
 					return pLoopUnit;
 				}

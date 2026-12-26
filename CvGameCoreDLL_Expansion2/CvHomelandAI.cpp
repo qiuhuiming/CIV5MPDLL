@@ -109,8 +109,8 @@ void CvHomelandAI::RecruitUnits()
 	// Loop through our units
 	for(pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
 	{
-		// Never want immobile/dead units or ones that have already moved
-		if(!pLoopUnit->TurnProcessed() && !pLoopUnit->isDelayedDeath() && pLoopUnit->AI_getUnitAIType() != UNITAI_UNKNOWN && pLoopUnit->canMove())
+		// Never want immobile/dead units, ones that have already moved or the units of a field army
+		if(!CvCivArmies::IsCommanded(*pLoopUnit) && !pLoopUnit->TurnProcessed() && !pLoopUnit->isDelayedDeath() && pLoopUnit->AI_getUnitAIType() != UNITAI_UNKNOWN && pLoopUnit->canMove())
 		{
 			m_CurrentTurnUnits.push_back(pLoopUnit->GetID());
 		}
@@ -1463,14 +1463,41 @@ void CvHomelandAI::PlotPatrolMoves()
 	}
 }
 
+/// Is there an upgrade for this unit, and does its owner have the technology and the resources for it? Whether it can happen now, where the unit
+/// stands and with the gold we have, is for CvUnit::CanUpgradeRightNow. The field armies ask the same (CvCivArmies::UpgradeUnits)
+bool CvHomelandAI::IsUpgradeAvailable(const CvUnit& kUnit)
+{
+	const CvPlayer& kPlayer = GET_PLAYER(kUnit.getOwner());
+	const UnitTypes eUpgradeUnitType = kUnit.GetUpgradeUnitType();
+	if(eUpgradeUnitType == NO_UNIT)
+	{
+		return false;
+	}
+
+	// Tech requirement
+	const TechTypes ePrereqTech = (TechTypes) GC.getUnitInfo(eUpgradeUnitType)->GetPrereqAndTech();
+	if(ePrereqTech != NO_TECH && !GET_TEAM(kPlayer.getTeam()).GetTeamTechs()->HasTech(ePrereqTech))
+	{
+		return false;
+	}
+
+	// Resource requirement
+	for(int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
+	{
+		const ResourceTypes eResource = (ResourceTypes) iResourceLoop;
+		const int iNumResource = GC.getUnitInfo(eUpgradeUnitType)->GetResourceQuantityRequirement(eResource);
+		if(iNumResource > 0 && kPlayer.getNumResourceAvailable(eResource) + kUnit.getUnitInfo().GetResourceQuantityRequirement(eResource) < iNumResource)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 /// Find units that we can upgrade
 void CvHomelandAI::PlotUpgradeMoves()
 {
 	FStaticVector< CvHomelandUnit, 64, true, c_eCiv5GameplayDLL >::iterator moveUnitIt;
-	ResourceTypes eResource;
-	int iNumResource;
-	int iNumResourceInUnit;
-	bool bMissingResource;
 
 	ClearCurrentMoveUnits();
 	for(list<int>::iterator it = m_CurrentTurnUnits.begin(); it != m_CurrentTurnUnits.end(); ++it)
@@ -1499,53 +1526,28 @@ void CvHomelandAI::PlotUpgradeMoves()
 			}
 
 			// Can this unit be upgraded?
-			UnitTypes eUpgradeUnitType = pUnit->GetUpgradeUnitType();
-			if(eUpgradeUnitType != NO_UNIT)
+			if(IsUpgradeAvailable(*pUnit.pointer()))
 			{
-				// Tech requirement
-				TechTypes ePrereqTech = (TechTypes) GC.getUnitInfo(eUpgradeUnitType)->GetPrereqAndTech();
-				if(ePrereqTech == NO_TECH || GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(ePrereqTech))
+				CvHomelandUnit unit;
+				unit.SetID(pUnit->GetID());
+
+				// Initial priority: units with lowest power first
+				int iPriority = UPGRADE_THIS_TURN_PRIORITY_BOOST - GC.getUnitInfo(pUnit->getUnitType())->GetPower();
+
+				// Priority is boosted if can upgrade immediately
+				if(pUnit->CanUpgradeRightNow(false))
 				{
-					// Resource requirement
-					bMissingResource = false;
-					for(int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos() && !bMissingResource; iResourceLoop++)
-					{
-						eResource = (ResourceTypes) iResourceLoop;
-						iNumResource = GC.getUnitInfo(eUpgradeUnitType)->GetResourceQuantityRequirement(eResource);
-						if (iNumResource > 0)
-						{
-							iNumResourceInUnit = pUnit->getUnitInfo().GetResourceQuantityRequirement(eResource);
-							if (m_pPlayer->getNumResourceAvailable(eResource) + iNumResourceInUnit < iNumResource)
-							{
-								bMissingResource = true;
-							}
-						}
-					}
-
-					if(!bMissingResource)
-					{
-						CvHomelandUnit unit;
-						unit.SetID(pUnit->GetID());
-
-						// Initial priority: units with lowest power first
-						int iPriority = UPGRADE_THIS_TURN_PRIORITY_BOOST - GC.getUnitInfo(pUnit->getUnitType())->GetPower();
-
-						// Priority is boosted if can upgrade immediately
-						if(pUnit->CanUpgradeRightNow(false))
-						{
-							iPriority += UPGRADE_THIS_TURN_PRIORITY_BOOST;
-						}
-
-						// Alternatively, priority boosted a lesser amount if in friendly territory
-						else if(pUnit->getOwner() == pUnit->plot()->getOwner())
-						{
-							iPriority += UPGRADE_IN_TERRITORY_PRIORITY_BOOST;
-						}
-
-						unit.SetAuxIntData(iPriority);
-						m_CurrentMoveUnits.push_back(unit);
-					}
+					iPriority += UPGRADE_THIS_TURN_PRIORITY_BOOST;
 				}
+
+				// Alternatively, priority boosted a lesser amount if in friendly territory
+				else if(pUnit->getOwner() == pUnit->plot()->getOwner())
+				{
+					iPriority += UPGRADE_IN_TERRITORY_PRIORITY_BOOST;
+				}
+
+				unit.SetAuxIntData(iPriority);
+				m_CurrentMoveUnits.push_back(unit);
 			}
 		}
 	}
@@ -3038,7 +3040,9 @@ void CvHomelandAI::ExecuteMovesToSafestPlot()
 				{
 					int iAbsRange = iRange < 0 ? -iRange : iRange;
 					CvPlot* pPlot = GC.getMap().plot(pUnit->getX() + iX, pUnit->getY() + iY);
-					if(pPlot == NULL)
+					// An empty hostile city is an attack, never a refuge.
+					if(pPlot == NULL || (pPlot->isCity() && SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman() &&
+						pPlot->isVisible(pUnit->getTeam(), false) && pPlot->isEnemyCity(*pUnit)))
 					{
 						continue;
 					}
@@ -5608,7 +5612,11 @@ CvPlot* CvHomelandAI::FindPatrolTarget(CvUnit* pUnit)
 							LogPatrolMessage(strLogString, pUnit);
 						}
 
-						if(iValue > iBestValue)
+						// Keep the patrol roll deterministic. Never order conquest while wandering.
+						const bool hostileCity = pAdjacentPlot->isCity() && SP_SMART_WAR_AI_ON &&
+							m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman() && pAdjacentPlot->isVisible(pUnit->getTeam(), false) &&
+							pAdjacentPlot->isEnemyCity(*pUnit);
+						if(iValue > iBestValue && !hostileCity)
 						{
 							iBestValue = iValue;
 							pBestPlot = pAdjacentPlot;

@@ -16,6 +16,8 @@
 #include "CvGrandStrategyAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "SPWarExit.h"
+#include "CvTacticalAI.h"
 #include "CvCitySpecializationAI.h"
 #include "CvDealAI.h"
 #include "CvGameCoreUtils.h"
@@ -5661,6 +5663,108 @@ void CvDiplomacyAI::DoMakePeaceWithMinors()
 	}
 }
 
+// Both loss ledgers cover the same five turns, even during the other
+// player's turn. Only count captured cities still held by this player.
+SPWarExit::Campaign SPWarExit::Inspect(CvPlayer& us, CvPlayer& them)
+{
+	const PlayerTypes enemy = them.GetID();
+	CvDiplomacyAI* ai = us.GetDiplomacyAI();
+	CvMilitaryAI* military = us.GetMilitaryAI();
+	const WarStateTypes state = ai->GetWarState(enemy);
+	const WarProjectionTypes projection = ai->GetWarProjection(enemy);
+	const int turns = ai->GetPlayerNumTurnsAtWar(enemy);
+	int gainAge = -1;
+	int index;
+	for(CvCity* city = us.firstCity(&index); city; city = us.nextCity(&index))
+	{
+		if(city->getPreviousOwner() != enemy)
+			continue;
+		const int age = GC.getGame().getGameTurn() - city->getGameTurnAcquired();
+		if(age >= 0 && age <= turns && (gainAge < 0 || age < gainAge))
+			gainAge = age;
+	}
+
+	const Campaign campaign = { turns, military->GetSPRecentLosses(enemy),
+		them.GetMilitaryAI()->GetSPRecentLosses(us.GetID()), military->GetSPBudgetPressure(enemy),
+		military->GetSPStalemate(enemy), gainAge, ai->GetWarDamageLevel(enemy) >= WAR_DAMAGE_LEVEL_MAJOR,
+		state == WAR_STATE_OFFENSIVE || projection == WAR_PROJECTION_GOOD || projection == WAR_PROJECTION_VERY_GOOD,
+		state == WAR_STATE_NEARLY_WON, them.getNumCities() <= 1,
+		!them.isHuman() && us.GetTacticalAI()->SPAdvancedAgainst(enemy) };
+	return campaign;
+}
+
+// The military AI records costly turns without a consolidated capture.
+// Use the normal peace counter, deal checks and cooldown; never change team war status here.
+static bool SPSeekWarExit(CvDiplomacyAI& ai, PlayerTypes enemy, WarGoalTypes reviewedGoal = NO_WAR_GOAL_TYPE)
+{
+	CvPlayer* us = ai.GetPlayer();
+	if(!SP_SMART_WAR_AI_ON || us->isHuman() || !us->isMajorCiv() ||
+		enemy < 0 || enemy >= MAX_MAJOR_CIVS || !GET_PLAYER(enemy).isMajorCiv() ||
+		GC.getGame().isOption(GAMEOPTION_ALWAYS_WAR))
+		return false;
+
+	const WarStateTypes state = ai.GetWarState(enemy);
+	const WarProjectionTypes projection = ai.GetWarProjection(enemy);
+	const bool seek = SPWarExit::Seek(ai.GetPlayerNumTurnsAtWar(enemy), us->GetMilitaryAI()->GetSPBudgetPressure(enemy),
+		us->GetMilitaryAI()->GetSPStalemate(enemy), state == WAR_STATE_NEARLY_WON,
+		state == WAR_STATE_OFFENSIVE, projection == WAR_PROJECTION_GOOD || projection == WAR_PROJECTION_VERY_GOOD);
+	// Do not extend the reappraisal to human negotiations.
+	if(!seek && (GET_PLAYER(enemy).isHuman() || ai.GetPlayerNumTurnsAtWar(enemy) < 12))
+		return false;
+
+	const SPWarExit::Campaign campaign = SPWarExit::Inspect(*us, GET_PLAYER(enemy));
+	// Keep the old budget rule for human opponents. All AI-only changes
+	// apply at goal selection and at pricing, never by cancelling a veto.
+	const bool human = GET_PLAYER(enemy).isHuman();
+	const SPWarExit::Decision decision = human ?
+		(campaign.RecentGain(4) ? SPWarExit::KeepGoal : SPWarExit::BudgetExit) : campaign.Review(seek);
+
+	const TeamTypes ours = us->getTeam();
+	const TeamTypes theirs = GET_PLAYER(enemy).getTeam();
+	if(!GET_TEAM(ours).canChangeWarPeace(theirs) || !GET_TEAM(theirs).canChangeWarPeace(ours) ||
+		GET_TEAM(ours).GetNumTurnsLockedIntoWar(theirs) > 0 || GET_TEAM(theirs).GetNumTurnsLockedIntoWar(ours) > 0 ||
+		ai.IsLockedIntoCoopWar(enemy) || GET_PLAYER(enemy).GetDiplomacyAI()->IsLockedIntoCoopWar(us->GetID()))
+		return false;
+
+	if(!human && reviewedGoal != NO_WAR_GOAL_TYPE && GC.getLogging() && GC.getAILogging())
+	{
+		FILogFile* log = LOGFILEMGR.GetLog("SPPursuit.csv", FILogFile::kDontTimeStamp);
+		if(log)
+			log->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+				GC.getGame().getGameTurn(), (int)us->GetID(), (int)enemy, (int)reviewedGoal, campaign.turns,
+				campaign.losses, campaign.inflicted, campaign.pressure, campaign.stalled, campaign.gainAge,
+				(int)campaign.advancing, (int)campaign.Efficient(), (int)campaign.nearlyWon, (int)campaign.lastCity,
+				(int)decision);
+	}
+	if(!SPWarExit::SeekPeace(decision))
+		return false;
+
+	if(decision == SPWarExit::CostExit && reviewedGoal != NO_WAR_GOAL_TYPE && GC.getLogging() && GC.getAILogging())
+	{
+		FILogFile* log = LOGFILEMGR.GetLog("SPWarExit.csv", FILogFile::kDontTimeStamp);
+		if(log)
+			log->Msg("%03d, %d, SP11 Reassess enemy=%d turns=%d losses=%d inflicted=%d pressure=%d stalled=%d gainAge=%d state=%d goal=%d",
+				GC.getGame().getGameTurn(), (int)us->GetID(), (int)enemy, campaign.turns, campaign.losses,
+				campaign.inflicted, campaign.pressure, campaign.stalled, campaign.gainAge, (int)state, (int)reviewedGoal);
+	}
+	return true;
+}
+
+static void SPLogWarExit(CvDiplomacyAI& ai, PlayerTypes enemy, const char* eventName)
+{
+	if(!GC.getLogging() || !GC.getAILogging())
+		return;
+	CvPlayer* us = ai.GetPlayer();
+	CvString line;
+	line.Format("%03d, %d, SP9 %s enemy=%d turns=%d pressure=%d stalled=%d state=%d projection=%d",
+		GC.getGame().getGameTurn(), (int)us->GetID(), eventName, (int)enemy, ai.GetPlayerNumTurnsAtWar(enemy),
+		us->GetMilitaryAI()->GetSPBudgetPressure(enemy), us->GetMilitaryAI()->GetSPStalemate(enemy),
+		(int)ai.GetWarState(enemy), (int)ai.GetWarProjection(enemy));
+	FILogFile* log = LOGFILEMGR.GetLog("SPWarExit.csv", FILogFile::kDontTimeStamp);
+	if(log)
+		log->Msg(line);
+}
+
 /// Updates what peace treaties we're willing to offer and accept
 void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness()
 {
@@ -5877,6 +5981,14 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness()
 					if (GetStateAllWars() == STATE_ALL_WARS_LOSING)
 					{
 						eTreatyWillingToAccept = PEACE_TREATY_WHITE_PEACE;
+					}
+
+					// Settle a costly stalemate without demanding reparations or offering our cities.
+					if(SPSeekWarExit(*this, eLoopPlayer))
+					{
+						eTreatyWillingToAccept = PEACE_TREATY_WHITE_PEACE;
+						if(eTreatyWillingToOffer > PEACE_TREATY_ARMISTICE)
+							eTreatyWillingToOffer = PEACE_TREATY_ARMISTICE;
 					}
 				}
 			}
@@ -6969,6 +7081,12 @@ void CvDiplomacyAI::DoUpdateWarGoals()
 					{
 						eWarGoal = WAR_GOAL_PEACE;
 					}
+				}
+
+				if(!bIsMinor && SPSeekWarExit(*this, eLoopPlayer, eWarGoal))
+				{
+					SPLogWarExit(*this, eLoopPlayer, "Seek");
+					eWarGoal = WAR_GOAL_PEACE;
 				}
 			}
 			// Getting ready to attack
@@ -13007,19 +13125,31 @@ void CvDiplomacyAI::DoSendStatementToPlayer(PlayerTypes ePlayer, DiploStatementT
 		else if(!bHuman)
 		{
 			CvDeal kDeal = *pDeal;
+			bool finalized;
 
 			// Don't need to call DoOffer because we check to see if the deal works for both sides BEFORE sending
 #if defined(MOD_AI_MP_DIPLOMACY)
 			if (MOD_AI_MP_DIPLOMACY) {
-				GC.getGame().GetGameDeals()->FinalizeDeal(*pDeal, true);
+				finalized = GC.getGame().GetGameDeals()->FinalizeDeal(*pDeal, true);
 			} else {
 #endif
 			GC.getGame().GetGameDeals()->AddProposedDeal(kDeal);
-			GC.getGame().GetGameDeals()->FinalizeDeal(GetPlayer()->GetID(), ePlayer, true);
+			finalized = GC.getGame().GetGameDeals()->FinalizeDeal(GetPlayer()->GetID(), ePlayer, true);
 #if defined(MOD_AI_MP_DIPLOMACY)
 			}
 #endif
 
+			if(SP_SMART_WAR_AI_ON && GetPlayer()->isMajorCiv() &&
+				GET_PLAYER(ePlayer).isMajorCiv() && GC.getLogging() && GC.getAILogging())
+			{
+				FILogFile* log = LOGFILEMGR.GetLog("SPWarExit.csv", FILogFile::kDontTimeStamp);
+				if(log)
+				{
+					const bool peace = finalized && !GET_TEAM(GetTeam()).isAtWar(GET_PLAYER(ePlayer).getTeam());
+					log->Msg("%03d, %d, SP10 %s enemy=%d", GC.getGame().getGameTurn(),
+						(int)GetPlayer()->GetID(), peace ? "Signed" : "NotSigned", (int)ePlayer);
+				}
+			}
 			LogPeaceMade(ePlayer);
 		}
 	}
@@ -16287,9 +16417,13 @@ void CvDiplomacyAI::DoPeaceOffer(PlayerTypes ePlayer, DiploStatementTypes& eStat
 						if(GetPlayer()->GetDealAI()->IsOfferPeace(ePlayer, /*pDeal can be modified in this function*/ pDeal, false /*bEqualizingDeals*/))
 						{
 							eStatement = eTempStatement;
+							if(SPSeekWarExit(*this, ePlayer))
+								SPLogWarExit(*this, ePlayer, "Proposal");
 						}
 						else
 						{
+							if(SPSeekWarExit(*this, ePlayer))
+								SPLogWarExit(*this, ePlayer, "Rejected");
 							// Clear out the deal if we don't want to offer it so that it's not tainted for the next trade possibility we look at
 							pDeal->ClearItems();
 						}

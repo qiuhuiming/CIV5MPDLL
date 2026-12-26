@@ -12,9 +12,14 @@
 #include "CvDiplomacyAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "CvNationalMilitaryDispatcher.h"
+#include "SPMilitaryPlan.h"
+#include "SPFrontline.h"
+#include "CvTacticalAI.h"
 #include "CvGrandStrategyAI.h"
 #include "CvCitySpecializationAI.h"
 #include "CvBarbarianTribes.h"
+#include "CvSiegeLog.h"
 #include "Fireworks/FVariableSystem.h"
 #include "cvStopWatch.h"
 
@@ -277,6 +282,7 @@ void CvMilitaryAI::Init(CvMilitaryAIStrategyXMLEntries* pAIStrategies, CvPlayer*
 	m_pAIStrategies = pAIStrategies;
 	m_pPlayer = pPlayer;
 	m_pDiplomacyAI = pDiplomacyAI;
+	m_kArmies.Init(pPlayer);
 
 	// Initialize arrays
 	CvAssertMsg(m_pabUsingStrategy==NULL, "about to leak memory, CvMilitaryAI::m_pabUsingStrategy");
@@ -320,6 +326,8 @@ void CvMilitaryAI::Reset()
 {
 	int iI;
 
+	ResetSPMemory();
+
 	m_iTotalThreatWeight = 1;  // Don't ever assume there is no threat at all
 	m_eArmyTypeBeingBuilt = NO_ARMY_TYPE;
 
@@ -336,6 +344,7 @@ void CvMilitaryAI::Reset()
 	m_iVisibleBarbarianCount = 0;
 	m_iRecommendedMilitarySize = 0;
 	m_iMandatoryReserveSize = 0;
+	m_iNavyReserve = -1;
 	m_eLandDefenseState = NO_DEFENSE_STATE;
 	m_eNavalDefenseState = NO_DEFENSE_STATE;
 	m_iNumberOfTimesOpsBuildSkippedOver = 0;
@@ -351,9 +360,26 @@ void CvMilitaryAI::Reset()
 	}
 }
 
+/// Forget everything the new war AI remembers
+void CvMilitaryAI::ResetSPMemory()
+{
+	for(int i = 0; i < SP_ENEMIES; ++i)
+	{
+		m_spWarLosses[i].Reset();
+		m_spProgress[i].Reset();
+		m_spCycles[i].Reset();
+	}
+	m_spCampaign.Reset();
+	m_spBudget.Reset();
+	m_bSPTribeNear = false;
+	m_iSPTribeNearTurn = -1;
+	m_kArmies.Reset();
+}
+
 /// Serialization read
 void CvMilitaryAI::Read(FDataStream& kStream)
 {
+	m_iNavyReserve = -1;	// wait for both national commitments before taking replacements
 	// Version number to maintain backwards compatibility
 	uint uiVersion;
 	kStream >> uiVersion;
@@ -394,13 +420,85 @@ void CvMilitaryAI::Read(FDataStream& kStream)
 
 	ArrayWrapper<int> wrapm_paeLastTurnTargetValue(MAX_CIV_PLAYERS, m_paeLastTurnTargetValue);
 	kStream >> wrapm_paeLastTurnTargetValue;
+
+	// Older saves have no battle history. Never infer recent losses from
+	// the diplomatic totals, which also include transfers of cities.
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		m_spWarLosses[i].Reset();
+		if(uiVersion >= 2)
+		{
+			for(int j = 0; j < SPWarLosses::WINDOW; ++j)
+			{
+				SPWarLosses::Round& slot = m_spWarLosses[i].rounds[j];
+				kStream >> slot.turn;
+				kStream >> slot.losses;
+				kStream >> slot.kills;
+			}
+		}
+	}
+
+	if(uiVersion >= 3)
+		m_spCampaign.Read(kStream);
+	else
+		m_spCampaign.Reset();
+
+	if(uiVersion >= 4)
+	{
+		m_spBudget.Read(kStream);
+		for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+		{
+			SPCampaignProgress& p = m_spProgress[i];
+			kStream >> p.peace >> p.stalled >> p.lastGain;
+		}
+	}
+	else
+	{
+		m_spBudget.Reset();
+		for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+			m_spProgress[i].Reset();
+	}
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		m_spCycles[i].Reset();
+		if(uiVersion >= 5)
+			kStream >> m_spCycles[i].paused >> m_spCycles[i].released;
+	}
+
+	// The war with the tribes of barbarian kings: the fields of one slot above, in the same order
+	SPWarLosses& losses = m_spWarLosses[MAX_MAJOR_CIVS];
+	SPCampaignProgress& progress = m_spProgress[MAX_MAJOR_CIVS];
+	SPRegroup::Cycle& cycle = m_spCycles[MAX_MAJOR_CIVS];
+	losses.Reset();
+	progress.Reset();
+	cycle.Reset();
+	m_bSPTribeNear = false;
+	m_iSPTribeNearTurn = -1;
+	if(uiVersion >= 6)
+	{
+		for(int j = 0; j < SPWarLosses::WINDOW; ++j)
+			kStream >> losses.rounds[j].turn >> losses.rounds[j].losses >> losses.rounds[j].kills;
+		kStream >> progress.peace >> progress.stalled >> progress.lastGain;
+		kStream >> cycle.paused >> cycle.released;
+	}
+
+	// The field armies. Older saves have none
+	if(uiVersion >= 7)
+		m_kArmies.Read(kStream);
+	else
+		m_kArmies.Reset();
+
+	// Saved with the new war AI on, loaded with it off: forget its memory.
+	if(!SP_SMART_WAR_AI_ON)
+		ResetSPMemory();
 }
 
 /// Serialization write
 void CvMilitaryAI::Write(FDataStream& kStream)
 {
-	// Current version number
-	uint uiVersion = 1;
+	// Versions 2 to 5 append the memory of the new war AI, version 6 that of its war with the tribes of barbarian kings,
+	// version 7 the field armies. With it off the save stays at version 1.
+	uint uiVersion = SP_SMART_WAR_AI_ON ? 7 : 1;
 	kStream << uiVersion;
 	MOD_SERIALIZE_INIT_WRITE(kStream);
 
@@ -415,6 +513,38 @@ void CvMilitaryAI::Write(FDataStream& kStream)
 	kStream << ArrayWrapper<int>(MAX_CIV_PLAYERS, m_paeLastTurnMilitaryThreat);
 	kStream << ArrayWrapper<int>(MAX_CIV_PLAYERS, m_paeLastTurnMilitaryStrength);
 	kStream << ArrayWrapper<int>(MAX_CIV_PLAYERS, m_paeLastTurnTargetValue);
+	if(uiVersion < 2)
+		return;
+
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		for(int j = 0; j < SPWarLosses::WINDOW; ++j)
+		{
+			const SPWarLosses::Round& slot = m_spWarLosses[i].rounds[j];
+			kStream << slot.turn;
+			kStream << slot.losses;
+			kStream << slot.kills;
+		}
+	}
+	m_spCampaign.Write(kStream);
+	m_spBudget.Write(kStream);
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		const SPCampaignProgress& p = m_spProgress[i];
+		kStream << p.peace << p.stalled << p.lastGain;
+	}
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+		kStream << m_spCycles[i].paused << m_spCycles[i].released;
+
+	const SPWarLosses& losses = m_spWarLosses[MAX_MAJOR_CIVS];
+	for(int j = 0; j < SPWarLosses::WINDOW; ++j)
+		kStream << losses.rounds[j].turn << losses.rounds[j].losses << losses.rounds[j].kills;
+	const SPCampaignProgress& progress = m_spProgress[MAX_MAJOR_CIVS];
+	kStream << progress.peace << progress.stalled << progress.lastGain;
+	const SPRegroup::Cycle& cycle = m_spCycles[MAX_MAJOR_CIVS];
+	kStream << cycle.paused << cycle.released;
+
+	m_kArmies.Write(kStream);
 }
 
 /// Returns the Player object the Strategies are associated with
@@ -470,6 +600,626 @@ void CvMilitaryAI::SetTurnStrategyAdopted(MilitaryAIStrategyTypes eStrategy, int
 	}
 }
 
+enum SPLandRole { SP_OTHER, SP_LINE, SP_MOBILE, SP_RANGED, SP_ANTIAIR };
+
+static SPLandRole GetSPLandRole(CvUnit& unit, int armor)
+{
+	// The design role survives temporary AI assignments made by SP scripts.
+	const CvUnitEntry& info = unit.getUnitInfo();
+	const int role = info.GetDefaultUnitAIType();
+	if(role == UNITAI_EXPLORE || role == UNITAI_MISSILE_AIR)
+		return SP_OTHER;
+	// Flak also has a ground attack. Embarking can temporarily disable interception.
+	if(unit.GetAirInterceptRange() > 0 && unit.GetNumInterceptions() > 0 && unit.getInterceptChance() > 0)
+		return SP_ANTIAIR;
+	if(role == UNITAI_FAST_ATTACK || (role == UNITAI_ATTACK && info.GetUnitAIType(UNITAI_FAST_ATTACK)) ||
+		(armor >= 0 && info.GetUnitCombatType() == armor))
+		return SP_MOBILE;
+	if(role != UNITAI_COUNTER && unit.IsCanAttackRanged())
+		return SP_RANGED;
+	return SP_LINE; // Includes fast infantry and short-range anti-tank units.
+}
+
+static bool IsNearSPCity(const CvPlayer& player, int x, int y, int range)
+{
+	int loop;
+	for(const CvCity* city = player.firstCity(&loop); city; city = player.nextCity(&loop))
+		if(plotDistance(city->getX(), city->getY(), x, y) <= range)
+			return true;
+	return false;
+}
+
+// A barbarian king who can reach our cities is a front of his own. Count only
+// the units in sight and the cities that we have seen: the list of the tribes
+// itself tells where every king is.
+static void PlanSPTribes(const CvPlayer& player, SPMilitaryPlan& plan, int armor)
+{
+	const std::vector<CvBarbarianTribes::Tribe>& tribes = CvBarbarianTribes::GetTribes();
+	if(tribes.empty())
+		return;
+
+	// For each tribe
+	std::vector<bool> inReach(tribes.size(), false);
+	std::vector<int> mobile(tribes.size(), 0);
+	std::vector<int> ranged(tribes.size(), 0);
+	const TeamTypes team = player.getTeam();
+	const int range = GC.getSP_ARMY_TRIBE_FRONT_RANGE();
+	CvPlayer& barbarians = GET_PLAYER(BARBARIAN_PLAYER);
+	int loop;
+	for(CvUnit* unit = barbarians.firstUnit(&loop); unit; unit = barbarians.nextUnit(&loop))
+	{
+		const int king = unit->GetBarbarianTribe();
+		if(king < 0 || !unit->plot() || !unit->plot()->isVisible(team, false) || unit->isInvisible(team, false))
+			continue;
+		size_t i = 0;
+		while(i < tribes.size() && tribes[i].iKing != king)
+			++i;
+		if(i == tribes.size())
+			continue;
+		if(!inReach[i] && unit->IsCombatUnit())
+			inReach[i] = IsNearSPCity(player, unit->getX(), unit->getY(), range);
+		if(unit->getDomainType() != DOMAIN_LAND)
+			continue;
+		const SPLandRole role = GetSPLandRole(*unit, armor);
+		if(role == SP_MOBILE)
+			++mobile[i];
+		else if(role == SP_RANGED)
+			++ranged[i];
+	}
+	for(size_t i = 0; i < tribes.size(); ++i)
+	{
+		const std::vector<CvCity*> cities = CvBarbarianTribes::GetBases(tribes[i]);
+		for(size_t j = 0; j < cities.size() && !inReach[i]; ++j)
+			inReach[i] = cities[j]->isRevealed(team, false) &&
+				IsNearSPCity(player, cities[j]->getX(), cities[j]->getY(), range);
+		if(!inReach[i])
+			continue;
+		++plan.fronts;
+		plan.visibleMobile += mobile[i];
+		plan.visibleRanged += ranged[i];
+		plan.opponentBonus = max(plan.opponentBonus, 2);
+	}
+}
+
+// Collect one snapshot before purchases and operations. Read cached diplomacy
+// estimates for known rivals and only inspect enemy formations in sight.
+static void PlanSPLandForces(CvPlayer& player, SPMilitaryPlan& plan)
+{
+	CvDiplomacyAI& diplo = *player.GetDiplomacyAI();
+	CvTeam& team = GET_TEAM(player.getTeam());
+	const int armor = GC.getInfoTypeForString("UNITCOMBAT_ARMOR", true);
+	const int elapsed = GC.getGame().getElapsedGameTurns();
+	const int recoveryTurns = max(1, GC.getGame().getGameSpeedInfo().getPeaceDealDuration() / 2);
+	bool preparing = false;
+	bool recovering = false;
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		const PlayerTypes other = (PlayerTypes)i;
+		if(other == player.GetID() || !diplo.IsPlayerValid(other))
+			continue;
+		CvPlayer& rival = GET_PLAYER(other);
+		const TeamTypes otherTeam = rival.getTeam();
+		const bool close = player.GetProximityToPlayer(other) >= PLAYER_PROXIMITY_CLOSE;
+		const bool atWar = team.isAtWar(otherTeam);
+		if(!atWar)
+		{
+			const int peace = team.GetTurnMadePeaceTreatyWithTeam(otherTeam);
+			if(peace >= 0 && elapsed >= peace && elapsed - peace < recoveryTurns)
+				recovering = true;
+			if(close)
+				plan.nearbyThreat = max(plan.nearbyThreat, (int)diplo.GetMilitaryThreat(other) - (int)THREAT_MINOR);
+
+			// A guarded approach or a stale preparation goal alone is not an attack.
+			if(team.isForcePeace(otherTeam))
+				continue;
+			const MajorCivApproachTypes approach = diplo.GetMajorCivApproach(other, false);
+			const bool intent = approach == MAJOR_CIV_APPROACH_WAR ||
+				(approach == MAJOR_CIV_APPROACH_DECEPTIVE && diplo.IsGoingForWorldConquest());
+			if(!diplo.IsMusteringForAttack(other) && !(diplo.GetWarGoal(other) == WAR_GOAL_PREPARE && intent))
+				continue;
+			preparing = true;
+		}
+		else
+		{
+			++plan.fronts;
+			const WarStateTypes state = diplo.GetWarState(other);
+			if(state == WAR_STATE_DEFENSIVE || state == WAR_STATE_NEARLY_DEFEATED)
+				plan.fallingBack = true;
+			if(diplo.GetWarDamageLevel(other) >= WAR_DAMAGE_LEVEL_MAJOR)
+				plan.heavyLosses = true;
+
+			int loop;
+			for(CvUnit* unit = rival.firstUnit(&loop); unit; unit = rival.nextUnit(&loop))
+			{
+				if(unit->getDomainType() != DOMAIN_LAND || !unit->plot() ||
+					!unit->plot()->isVisible(player.getTeam(), false) || unit->isInvisible(player.getTeam(), false))
+					continue;
+				const SPLandRole role = GetSPLandRole(*unit, armor);
+				if(role == SP_MOBILE)
+					++plan.visibleMobile;
+				else if(role == SP_RANGED)
+					++plan.visibleRanged;
+			}
+		}
+		// A distant opponent needs less land mass than a neighbouring one.
+		const int bonus = (close ? 2 : 0) + (diplo.GetPlayerMilitaryStrengthComparedToUs(other) >= STRENGTH_STRONG ? 3 : 0);
+		plan.opponentBonus = max(plan.opponentBonus, bonus);
+	}
+	PlanSPTribes(player, plan, armor);
+
+	plan.SelectPhase(preparing, recovering);
+	int loop;
+	for(CvCity* city = player.firstCity(&loop); city; city = player.nextCity(&loop))
+	{
+		if(city->getThreatValue() > 0)
+			++plan.threatenedCities;
+	}
+	plan.era = (int)player.GetCurrentEra();
+	plan.production = player.calculateTotalYield(YIELD_PRODUCTION);
+	plan.income = player.calculateGoldRate() - player.GetEconomicAidExpensePerTurn();
+	plan.gold = player.GetTreasury()->GetGold();
+	const int manpower = GC.getInfoTypeForString("RESOURCE_MANPOWER", true);
+	plan.manpower = manpower >= 0 ? player.getNumResourceAvailable((ResourceTypes)manpower, true) : 1;
+#if defined(MOD_TROOPS_AND_CROPS_FOR_SP)
+	plan.limitedTroops = MOD_TROOPS_AND_CROPS_FOR_SP && !GC.getGame().isOption(GAMEOPTION_SP_CORPS_MODE_DISABLE);
+	if(plan.limitedTroops)
+	{
+		plan.freeTroops = player.GetDomainTroopsActive();
+		plan.totalTroops = player.GetDomainTroopsTotal();
+	}
+#endif
+}
+
+// The place of an enemy in the memory of our wars, or -1. All tribes of
+// barbarian kings share the last one, which is also the player number of a
+// city-state: never index that memory with a player number.
+static int SPSlot(PlayerTypes enemy)
+{
+	if(enemy == BARBARIAN_PLAYER)
+		return MAX_MAJOR_CIVS;
+	return enemy >= 0 && enemy < MAX_MAJOR_CIVS ? (int)enemy : -1;
+}
+
+// And the other way round, for loops over all places.
+static PlayerTypes SPEnemy(int slot)
+{
+	return slot == MAX_MAJOR_CIVS ? BARBARIAN_PLAYER : (PlayerTypes)slot;
+}
+
+// The casualty hook runs for both human and AI players, and during
+// another player's turn. A common elapsed-turn clock keeps both sides aligned.
+// The war with the tribes lasts as long as there is one. Diplomacy knows
+// nothing of it: never ask the diplomacy AI about the barbarian player.
+static bool SPActiveWar(CvPlayer& self, PlayerTypes enemy)
+{
+	if(!SP_SMART_WAR_AI_ON || !self.isMajorCiv() || self.isHuman())
+		return false;
+	if(enemy == BARBARIAN_PLAYER ? CvBarbarianTribes::GetTribes().empty() :
+		(enemy < 0 || enemy >= MAX_MAJOR_CIVS || enemy == self.GetID() || !GET_PLAYER(enemy).isAlive()))
+		return false;
+	return GET_TEAM(self.getTeam()).isAtWar(GET_PLAYER(enemy).getTeam());
+}
+
+void CvMilitaryAI::RecordSPCombat(PlayerTypes enemy, bool lost)
+{
+	if(SPActiveWar(*m_pPlayer, enemy))
+		m_spWarLosses[SPSlot(enemy)].Record(GC.getGame().getElapsedGameTurns(), lost);
+}
+
+SPWarLosses::Totals CvMilitaryAI::RecentSPCombat(PlayerTypes enemy) const
+{
+	if(!SPActiveWar(*m_pPlayer, enemy))
+		return SPWarLosses::Totals();
+
+	const CvTeam& team = GET_TEAM(m_pPlayer->getTeam());
+	return m_spWarLosses[SPSlot(enemy)].Recent(GC.getGame().getElapsedGameTurns(),
+		team.GetTurnMadePeaceTreatyWithTeam(GET_PLAYER(enemy).getTeam()));
+}
+
+int CvMilitaryAI::GetSPWarPressure(PlayerTypes enemy) const
+{
+	return RecentSPCombat(enemy).Pressure(m_pPlayer->getNumCities());
+}
+
+int CvMilitaryAI::GetSPRecentLosses(PlayerTypes enemy) const
+{
+	return RecentSPCombat(enemy).losses;
+}
+
+void CvMilitaryAI::RecordSPCityChange(int plotIndex, bool gained, bool conquest)
+{
+	if(SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman())
+		m_spCampaign.Transfer(plotIndex, GC.getGame().getElapsedGameTurns(), gained, conquest);
+}
+
+int CvMilitaryAI::GetSPReversals(int plotIndex) const
+{
+	return m_spCampaign.Reversals(plotIndex, GC.getGame().getElapsedGameTurns());
+}
+
+int CvMilitaryAI::GetSPLossAge(int plotIndex) const
+{
+	return m_spCampaign.LossAge(plotIndex, GC.getGame().getElapsedGameTurns());
+}
+
+void CvMilitaryAI::RecordSPRecruit(CvUnit& unit, bool paid)
+{
+	if(!SP_SMART_WAR_AI_ON || !m_pPlayer->isMajorCiv() || m_pPlayer->isHuman() ||
+		unit.IsCheat() || unit.isDelayedDeath())
+		return;
+	const CvUnitEntry& info = unit.getUnitInfo();
+	if(info.GetCombat() > 0 || info.GetRangedCombat() > 0)
+		m_spBudget.Credit(GC.getGame().getElapsedGameTurns(), paid);
+}
+
+int CvMilitaryAI::GetSPBudgetPressure(PlayerTypes enemy) const
+{
+	const SPWarLosses::Totals t = RecentSPCombat(enemy);
+	return m_spBudget.Pressure(GC.getGame().getElapsedGameTurns(), t.losses, t.kills, t.losingTurns, t.latest);
+}
+
+int CvMilitaryAI::GetSPStalemate(PlayerTypes enemy) const
+{
+	if(!SPActiveWar(*m_pPlayer, enemy))
+		return 0;
+	const SPCampaignProgress& progress = m_spProgress[SPSlot(enemy)];
+	const int treaty = GET_TEAM(m_pPlayer->getTeam()).GetTurnMadePeaceTreatyWithTeam(GET_PLAYER(enemy).getTeam());
+	return progress.peace == treaty ? progress.stalled : 0;
+}
+
+// Keep the same decision across planning, dispatch and final orders.
+// A new treaty invalidates the previous war even before the next update.
+bool CvMilitaryAI::IsSPRebuilding(PlayerTypes enemy) const
+{
+	const int now = GC.getGame().getElapsedGameTurns();
+	const int slot = SPSlot(enemy);
+	if(slot < 0 || m_spBudget.lastUpdate != now)
+		return false;
+	const SPRegroup::Cycle& cycle = m_spCycles[slot];
+	return (cycle.paused >= 0 || cycle.Resuming(now)) && SPActiveWar(*m_pPlayer, enemy) &&
+		m_spProgress[slot].peace == GET_TEAM(m_pPlayer->getTeam()).GetTurnMadePeaceTreatyWithTeam(GET_PLAYER(enemy).getTeam());
+}
+
+bool CvMilitaryAI::IsSPResuming(PlayerTypes enemy) const
+{
+	return IsSPRebuilding(enemy) && m_spCycles[SPSlot(enemy)].paused < 0;
+}
+
+bool CvMilitaryAI::ShouldSPRegroup(PlayerTypes enemy) const
+{
+	return IsSPRebuilding(enemy) && m_spCycles[SPSlot(enemy)].paused >= 0;
+}
+
+// Does a barbarian king's tribe that we know of stand near our cities? The
+// same test that makes it a front of the army plan (PlanSPTribes), worked out
+// when it is first asked in a turn: a tribe somewhere in the fog is no war.
+bool CvMilitaryAI::IsSPTribeNear()
+{
+	const int now = GC.getGame().getElapsedGameTurns();
+	if(m_iSPTribeNearTurn != now)
+	{
+		SPMilitaryPlan plan = {};
+		PlanSPTribes(*m_pPlayer, plan, -1);
+		m_bSPTribeNear = plan.fronts > 0;
+		m_iSPTribeNearTurn = now;
+	}
+	return m_bSPTribeNear;
+}
+
+int CvMilitaryAI::GetSPFrontStretch(CvPlot* target) const
+{
+	if(!target || !target->isVisible(m_pPlayer->getTeam(), false) || target->getOwner() == m_pPlayer->GetID())
+		return 0;
+	const int now = GC.getGame().getGameTurn();
+	int index;
+	int distance = 99;
+	bool sameArea = false;
+	for(CvCity* city = m_pPlayer->firstCity(&index); city; city = m_pPlayer->nextCity(&index))
+	{
+		// A recently occupied city is not yet a supply base.
+		if(city->IsRazing() || city->IsResistance() ||
+			(city->getOriginalOwner() != m_pPlayer->GetID() && now - city->getGameTurnAcquired() < 4))
+			continue;
+		const int d = plotDistance(city->getX(), city->getY(), target->getX(), target->getY());
+		if(d <= 3)
+			return 0;
+		if(d < distance || (d == distance && city->getArea() == target->getArea()))
+		{
+			distance = d;
+			sameArea = city->getArea() == target->getArea();
+		}
+	}
+	int support = 0;
+	for(int dx = -2; dx <= 2 && support < 3; ++dx)
+	{
+		for(int dy = -2; dy <= 2 && support < 3; ++dy)
+		{
+			CvPlot* nearby = plotXYWithRangeCheck(target->getX(), target->getY(), dx, dy, 2);
+			if(!nearby || nearby == target || !nearby->isVisible(m_pPlayer->getTeam(), false))
+				continue;
+			for(int i = 0; i < nearby->getNumUnits(); ++i)
+			{
+				CvUnit* unit = nearby->getUnitByIndex(i);
+				if(unit && unit->getOwner() == m_pPlayer->GetID() && !unit->isDelayedDeath() &&
+					!unit->isEmbarked() && !unit->IsCheat() && unit->IsCanDefend() &&
+					unit->GetCurrHitPoints() * 2 >= unit->GetMaxHitPoints())
+				{
+					++support;
+					break;
+				}
+			}
+		}
+	}
+	CvCity* objective = target->getPlotCity();
+	return SPCampaignProgress::Stretch(distance, support, !sameArea,
+		objective && objective->getOriginalOwner() == m_pPlayer->GetID());
+}
+
+void CvMilitaryAI::UpdateSPBudget(const SPMilitaryPlan& plan)
+{
+	const int now = GC.getGame().getElapsedGameTurns();
+	SPReplacementBudget& b = m_spBudget;
+	if(b.lastUpdate == now)
+		return;
+	b.lastUpdate = now;
+	b.cities = m_pPlayer->getNumCities();
+	b.fronts = plan.fronts;
+	// Baseline city threat is often positive even at peace.
+	b.emergency = plan.fallingBack || (plan.fronts > 0 && plan.heavyLosses);
+	b.shortage = plan.manpower <= 0 || (plan.limitedTroops && plan.freeTroops <= 0) ||
+		(plan.fronts > 0 && m_pPlayer->GetUnitProductionMaintenanceMod() < 0) ||
+		(plan.income < 0 && plan.gold / 5 < -plan.income);
+	b.target = m_iRecommendedMilitarySize;
+	b.regular = b.marked = b.land = b.line = b.guns = b.navy = b.air = 0;
+	const int armor = GC.getInfoTypeForString("UNITCOMBAT_ARMOR", true);
+	int index;
+	for(CvUnit* u = m_pPlayer->firstUnit(&index); u; u = m_pPlayer->nextUnit(&index))
+	{
+		if(u->isDelayedDeath() || (u->getUnitInfo().GetCombat() <= 0 && u->getUnitInfo().GetRangedCombat() <= 0))
+			continue;
+		if(u->IsCheat())
+		{
+			++b.marked;
+			continue;
+		}
+		++b.regular;
+		if(u->getDomainType() == DOMAIN_LAND)
+		{
+			const SPLandRole role = GetSPLandRole(*u, armor);
+			if(role != SP_OTHER)
+				++b.land;
+			if(role == SP_LINE)
+				++b.line;
+			if(role == SP_RANGED)
+				++b.guns;
+		}
+		else if(u->getDomainType() == DOMAIN_SEA)
+			++b.navy;
+		else if(u->getDomainType() == DOMAIN_AIR)
+			++b.air;
+	}
+
+	bool secured[SP_ENEMIES] = {};
+	for(CvCity* city = m_pPlayer->firstCity(&index); city; city = m_pPlayer->nextCity(&index))
+	{
+		const int old = SPSlot(city->getPreviousOwner());
+		if(old >= 0 && !city->IsRazing() &&
+			GC.getGame().getGameTurn() - city->getGameTurnAcquired() == 3)
+			secured[old] = true;
+	}
+	const SPReplacementBudget::Production replenished = b.Recent(now);
+	FILogFile* regroup = GC.getLogging() && GC.getAILogging() && b.fronts > 0 ?
+		LOGFILEMGR.GetLog("SPRegroup.csv", FILogFile::kDontTimeStamp) : NULL;
+	const int gap = b.Gap(GetSPWarDemand(), now);
+	for(int i = 0; i < SP_ENEMIES; ++i)
+	{
+		const PlayerTypes enemy = SPEnemy(i);
+		SPCampaignProgress& progress = m_spProgress[i];
+		SPRegroup::Cycle& cycle = m_spCycles[i];
+		if(!SPActiveWar(*m_pPlayer, enemy))
+		{
+			progress.Reset();
+			cycle.Reset();
+			continue;
+		}
+		const SPWarLosses::Totals t = RecentSPCombat(enemy);
+		const int pressure = GetSPBudgetPressure(enemy);
+		const int peace = GET_TEAM(m_pPlayer->getTeam()).GetTurnMadePeaceTreatyWithTeam(GET_PLAYER(enemy).getTeam());
+		if(progress.peace != peace)
+			cycle.Reset();
+		progress.Update(now, peace, secured[i], pressure, t.losses, t.kills, t.latest);
+
+		// Only a war in its first two turns is judged by its age. The one with
+		// the barbarians is as old as the game.
+		const int turns = enemy == BARBARIAN_PLAYER ? now : m_pPlayer->GetDiplomacyAI()->GetPlayerNumTurnsAtWar(enemy);
+		const SPRegroup::Reason risk = SPRegroup::Assess(t, pressure, progress.stalled, b, gap, turns);
+		const bool advanced = m_pPlayer->GetTacticalAI()->SPAdvancedAgainst(enemy);
+		const bool favorable = SPRegroup::TradingUp(t, b, gap);
+		const bool collapse = SPRegroup::Collapsing(t, b, pressure, gap);
+		const SPRegroup::Reason reason = cycle.Update(now, risk, advanced || favorable, collapse);
+		if(GC.getLogging() && GC.getAILogging())
+		{
+			FILogFile* log = LOGFILEMGR.GetLog("SPBudget.csv", FILogFile::kDontTimeStamp);
+			// Turn, player, enemy, trained, paid, regular, marked, share,
+			// deaths, kills, pressure, stalled turns, secured, fronts.
+			log->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+				GC.getGame().getGameTurn(), m_pPlayer->GetID(), (int)enemy, replenished.trained, replenished.bought,
+				b.regular, b.marked, b.Allowance(now), t.losses, t.kills, pressure, progress.stalled,
+				(int)secured[i], b.fronts);
+		}
+		if(regroup)
+		{
+			// Keep the original schema for cross-build comparisons.
+			regroup->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+				GC.getGame().getGameTurn(), m_pPlayer->GetID(), (int)enemy, (int)SPRegroup::Paused(reason),
+				(int)reason, progress.stalled, t.losses, t.kills, t.losingTurns, t.latest, pressure,
+				gap, b.land, b.line, b.target, turns);
+			// Turn, player, enemy, raw risk, decision, rest age, restart age,
+			// observed siege progress, favorable trade, collapse. Inactive ages are -1.
+			LOGFILEMGR.GetLog("SPRestart.csv", FILogFile::kDontTimeStamp)->Msg(
+				"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", GC.getGame().getGameTurn(), m_pPlayer->GetID(), (int)enemy,
+				(int)risk, (int)reason, cycle.paused < 0 ? -1 : now - cycle.paused,
+				cycle.released < 0 ? -1 : now - cycle.released, (int)advanced, (int)favorable, (int)collapse);
+		}
+	}
+}
+
+SPReplacementBudget::WarDemand CvMilitaryAI::GetSPWarDemand() const
+{
+	SPReplacementBudget::WarDemand demand = {};
+	if(m_spBudget.fronts > 0)
+	{
+		const int now = GC.getGame().getElapsedGameTurns();
+		for(int i = 0; i < SP_ENEMIES; ++i)
+		{
+			const SPWarLosses::Totals t = RecentSPCombat(SPEnemy(i));
+			demand.losses += t.losses;
+			if(t.losingTurns >= 2 && t.latest <= 1)
+				demand.sustained = true;
+			const int pressure = m_spBudget.Pressure(now, t.losses, t.kills, t.losingTurns, t.latest);
+			demand.pressure = max(demand.pressure, pressure);
+		}
+	}
+	return demand;
+}
+
+// Match deployed roles, especially SP flak with counter or ranged AI.
+// The machine gun has a nominal intercept range but no anti-air promotion.
+static SPReplacementBudget::Role SPBuildRole(const CvUnitEntry& info)
+{
+	typedef SPReplacementBudget Budget;
+	if(info.GetDomainType() == DOMAIN_SEA)
+		return Budget::SHIP;
+	if(info.GetDomainType() == DOMAIN_AIR)
+		return Budget::PLANE;
+	if(info.GetDomainType() != DOMAIN_LAND)
+		return Budget::OTHER_LAND;
+	if(info.GetAirInterceptRange() > 0)
+	{
+		const int aa = GC.getInfoTypeForString("PROMOTION_ANTI_AIR", true);
+		if(aa >= 0 && info.GetFreePromotions(aa))
+			return Budget::OTHER_LAND;
+	}
+	const int role = info.GetDefaultUnitAIType();
+	if(role == UNITAI_FAST_ATTACK || (role == UNITAI_ATTACK && info.GetUnitAIType(UNITAI_FAST_ATTACK)))
+		return Budget::MOBILE;
+	if(role != UNITAI_COUNTER && info.GetRange() > 0 && info.GetRangedCombat() > 0)
+		return Budget::GUNS;
+	return Budget::LINE;
+}
+
+int CvMilitaryAI::GetSPBuildPercent(UnitTypes type, bool threatened, const CvCity& city) const
+{
+	const CvUnitEntry* info = GC.getUnitInfo(type);
+	if(!info || (info->GetCombat() <= 0 && info->GetRangedCombat() <= 0) ||
+		info->GetDefaultUnitAIType() == UNITAI_EXPLORE || info->GetDefaultUnitAIType() == UNITAI_MISSILE_AIR)
+		return 100;
+	if(m_pPlayer->getNumUnits() >= min(1000, 25 * m_pPlayer->getNumCities()))
+		return 0;
+	typedef SPReplacementBudget Budget;
+	const Budget::WarDemand war = GetSPWarDemand();
+	const Budget::Role category = SPBuildRole(*info);
+	const int pct = m_spBudget.Weight(category, threatened, war.pressure);
+	const int now = GC.getGame().getElapsedGameTurns();
+	if(category != Budget::LINE && category != Budget::GUNS)
+		return pct;
+	const Budget::Role priority = m_spBudget.Priority(war, now);
+	if(priority == category)
+		return m_spBudget.RecoveryWeight(pct, city.getProductionTurnsLeft(type, 0), m_spBudget.Gap(war, now));
+	if(priority == Budget::OTHER_LAND && SPRegroup::MissingArm(m_spBudget) == category)
+	{
+		for(int i = 0; i < SP_ENEMIES; ++i)
+			if(IsSPRebuilding(SPEnemy(i)))
+				return m_spBudget.RecoveryWeight(pct, city.getProductionTurnsLeft(type, 0), 0);
+	}
+	return pct;
+}
+
+// Existing emergency/operation purchases have first call on the treasury.
+// Try one ordinary, fully paid city purchase for a sustained net shortfall.
+void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
+{
+	typedef SPReplacementBudget Budget;
+	const int now = GC.getGame().getElapsedGameTurns();
+	const Budget::WarDemand war = GetSPWarDemand();
+	const Budget::Production prior = m_spBudget.Recent(now);
+	const int gap = m_spBudget.Gap(war, now);
+	const Budget::Role role = m_spBudget.Priority(war, now);
+	const int gold = m_pPlayer->GetTreasury()->GetGold();
+	const bool allowed = m_spBudget.CanRush(war, now) &&
+		m_pPlayer->getNumUnits() < min(1000, 25 * m_pPlayer->getNumCities()) &&
+		(!plan.limitedTroops || plan.freeTroops > 1) && plan.manpower > 1 && gold > 0;
+
+	int cityID = -1;
+	UnitTypes choice = NO_UNIT;
+	int price = 0;
+	if(allowed)
+	{
+		// Use an established training base with space for a land unit.
+		// Avoid diverting an operation slot or reinforcing a city about
+		// to fall. Ties keep the player's deterministic city-list order.
+		int loop;
+		int best = -1;
+		CvCity* base = NULL;
+		for(CvCity* city = m_pPlayer->firstCity(&loop); city; city = m_pPlayer->nextCity(&loop))
+		{
+			if(city->IsResistance() || city->IsRazing() || city->IsBuildingUnitForOperation() ||
+				city->getDamage() > 0 || city->plot()->getNumDefenders(m_pPlayer->GetID()) >= GC.getCITY_UNIT_LIMIT() ||
+				(city->IsPuppet() && !m_pPlayer->GetPlayerTraits()->IsNoAnnexing()))
+				continue;
+			const int quality = city->getFreeExperience() + city->getDomainFreeExperience(DOMAIN_LAND);
+			if(quality > best)
+			{
+				base = city;
+				best = quality;
+			}
+		}
+		if(base)
+		{
+			cityID = base->GetID();
+			int weight = 0;
+			for(int i = 0; i < GC.getNumUnitInfos(); ++i)
+			{
+				const UnitTypes type = (UnitTypes)i;
+				const CvUnitEntry* info = GC.getUnitInfo(type);
+				if(!info || info->GetDomainType() != DOMAIN_LAND || info->GetCombat() <= 0 ||
+					info->GetProductionCost() <= 0 || info->IsSuicide() || info->GetTrainPopulationConsume() > 0)
+					continue;
+				const int ai = info->GetDefaultUnitAIType();
+				if(ai != UNITAI_ATTACK && ai != UNITAI_DEFENSE && ai != UNITAI_COUNTER &&
+					ai != UNITAI_RANGED && ai != UNITAI_CITY_BOMBARD)
+					continue;
+				if(SPBuildRole(*info) != role)
+					continue;
+				const int score = base->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type);
+				if(score <= weight || !base->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD))
+					continue;
+				const int cost = base->GetPurchaseCost(type);
+				if(!Budget::Affordable(gold, plan.income, cost))
+					continue;
+				weight = score;
+				choice = type;
+				price = cost;
+			}
+			if(choice != NO_UNIT && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(
+				PURCHASE_TYPE_UNIT, price, GC.getAI_GOLD_PRIORITY_UNIT()))
+				base->Purchase(choice, NO_BUILDING, NO_PROJECT, YIELD_GOLD);
+		}
+	}
+	if(GC.getLogging() && GC.getAILogging())
+	{
+		FILogFile* log = LOGFILEMGR.GetLog("SPRecovery.csv", FILogFile::kDontTimeStamp);
+		// Turn, player, fronts, land, target, line, guns, recent losses, trained, paid,
+		// gap, pressure, priority (0 none/1 line/2 guns), rush allowed, city, unit,
+		// quoted price, treasury before/after, new city purchase credit.
+		log->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+			GC.getGame().getGameTurn(), m_pPlayer->GetID(), plan.fronts, m_spBudget.land, m_spBudget.target,
+			m_spBudget.line, m_spBudget.guns, war.losses, prior.trained, prior.bought, gap, war.pressure,
+			role == Budget::LINE ? 1 : role == Budget::GUNS ? 2 : 0, (int)allowed, cityID, (int)choice, price,
+			gold, m_pPlayer->GetTreasury()->GetGold(), m_spBudget.Recent(now).bought - prior.bought);
+	}
+}
+
 /// Process through all the military activities for a player's turn
 void CvMilitaryAI::DoTurn()
 {
@@ -479,19 +1229,30 @@ void CvMilitaryAI::DoTurn()
 	UpdateThreats();
 	UpdateWars();
 	UpdateBaseData();
-	UpdateDefenseState();
-	UpdateMilitaryStrategies();
+
+	SPMilitaryPlan plan = {};
+	plan.rawTarget = m_iRecommendedMilitarySize;
+	if(SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman())
+	{
+		PlanSPLandForces(*m_pPlayer, plan);
+		m_iRecommendedMilitarySize = plan.Target(m_iMandatoryReserveSize, m_iNumLandUnits, m_pPlayer->getNumCities());
+		UpdateSPBudget(plan);
+	}
+	const int iNavySize = UpdateDefenseState();
+	UpdateMilitaryStrategies(plan);
 
 	if(!m_pPlayer->isHuman())
 	{
-		UpdateOperations();
+		UpdateOperations(iNavySize);
 		MakeEmergencyPurchases();
 		MakeOffensivePurchases();
+		if(plan.fronts > 0)
+			RebuildSPArmy(plan);
 		RequestImprovements();
 		DisbandObsoleteUnits();
 	}
 
-	LogMilitaryStatus();
+	LogMilitaryStatus(plan);
 
 	if(GetArmyBeingBuilt() != NO_ARMY_TYPE)
 	{
@@ -624,26 +1385,44 @@ bool CvMilitaryAI::RequestPillageAttack(PlayerTypes eEnemy)
 /// Send an army to take a city
 bool CvMilitaryAI::RequestBasicAttack(PlayerTypes eEnemy, int iNumUnitsWillingBuild)
 {
-	CvMilitaryTarget target;
-
-	target = FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, eEnemy);
+	if(UsesWarArmies() && eEnemy >= 0 && eEnemy < MAX_MAJOR_CIVS && GET_TEAM(m_pPlayer->getTeam()).isAtWar(GET_PLAYER(eEnemy).getTeam()))
+	{
+		if(GC.getSP_ARMY_SHIPS() >= 2)
+			return false;
+		return RequestSpecificAttack(FindKnownNavalTarget(eEnemy, false), iNumUnitsWillingBuild);
+	}
+	CvMilitaryTarget target = FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, eEnemy);
 	return RequestSpecificAttack(target, iNumUnitsWillingBuild);
+}
+
+/// War armies and replacements may already have used part of the reserve counted at the start of the turn
+int CvMilitaryAI::LandAvailableForInvasion(PlayerTypes eEnemy) const
+{
+	if(UsesWarArmies() && GC.getSP_ARMY_SHIPS() < 2 && GET_PLAYER(eEnemy).isMajorCiv() &&
+	        GET_TEAM(m_pPlayer->getTeam()).isAtWar(GET_PLAYER(eEnemy).getTeam()))
+		return GetNumSpareForArmy();
+	return GetLandReservesAvailable();
 }
 
 /// Send a navy to take a city
 bool CvMilitaryAI::RequestPureNavalAttack(PlayerTypes eEnemy, int iNumUnitsWillingBuild)
 {
+	const bool bWar = UsesWarArmies() && eEnemy >= 0 && eEnemy < MAX_MAJOR_CIVS &&
+	        GET_TEAM(m_pPlayer->getTeam()).isAtWar(GET_PLAYER(eEnemy).getTeam());
+	if(bWar && GC.getSP_ARMY_SHIPS() >= 2)
+		return false;
 	CvAIOperation* pOperation = NULL;
 	CvMilitaryTarget target;
 	int iNumRequiredSlots = 0;
 	int iLandReservesUsed = 0;
 	int iFilledSlots = 0;
 
-	target = FindBestAttackTarget(AI_OPERATION_PURE_NAVAL_CITY_ATTACK, eEnemy);
+	target = bWar ? FindKnownNavalTarget(eEnemy, true) : FindBestAttackTarget(AI_OPERATION_PURE_NAVAL_CITY_ATTACK, eEnemy);
 	if(target.m_pTargetCity)
 	{
 		iFilledSlots = MilitaryAIHelpers::NumberOfFillableSlots(m_pPlayer, MUFORMATION_PURE_NAVAL_CITY_ATTACK, true, &iNumRequiredSlots, &iLandReservesUsed);
-		if((iNumRequiredSlots - iFilledSlots) <= iNumUnitsWillingBuild)
+		if((iNumRequiredSlots - iFilledSlots) <= iNumUnitsWillingBuild &&
+		        (!bWar || iLandReservesUsed <= GetNumSpareForArmy()))
 		{
 			pOperation = m_pPlayer->addAIOperation(AI_OPERATION_PURE_NAVAL_CITY_ATTACK, eEnemy, target.m_pTargetCity->getArea(), target.m_pTargetCity, target.m_pMusterCity);
 		}
@@ -714,11 +1493,20 @@ bool CvMilitaryAI::RequestSpecificAttack(CvMilitaryTarget kTarget, int iNumUnits
 	{
 		if(kTarget.m_bAttackBySea)
 		{
+			if(UsesWarArmies() && GET_PLAYER(kTarget.m_pTargetCity->getOwner()).isMajorCiv() &&
+			        (m_kArmies.FindOfTarget(*kTarget.m_pTargetCity) != NULL ||
+			         (GC.getSP_ARMY_SHIPS() >= 2 && GET_TEAM(m_pPlayer->getTeam()).isAtWar(kTarget.m_pTargetCity->getTeam()))))
+				return false;
 			iFilledSlots = MilitaryAIHelpers::NumberOfFillableSlots(m_pPlayer, MUFORMATION_NAVAL_INVASION, true, &iNumRequiredSlots, &iLandReservesUsed);
-			if((iNumRequiredSlots - iFilledSlots) <= iNumUnitsWillingToBuild && iLandReservesUsed <= GetLandReservesAvailable())
+			if((iNumRequiredSlots - iFilledSlots) <= iNumUnitsWillingToBuild && iLandReservesUsed <= LandAvailableForInvasion(kTarget.m_pTargetCity->getOwner()))
 			{
 				pOperation = m_pPlayer->addAIOperation(AI_OPERATION_NAVAL_ATTACK, kTarget.m_pTargetCity->getOwner(), kTarget.m_pTargetCity->getArea(), kTarget.m_pTargetCity, kTarget.m_pMusterCity);
 			}
+		}
+		else if(UsesWarArmies() && GET_PLAYER(kTarget.m_pTargetCity->getOwner()).isMajorCiv())
+		{
+			// A field army goes there instead. It starts in UpdateOperations: diplomacy may ask here in another player's turn
+			return false;
 		}
 		else
 		{
@@ -1095,6 +1883,12 @@ CvMilitaryTarget CvMilitaryAI::FindBestAttackTarget(AIOperationTypes eAIOperatio
 		}
 	}
 
+	// Keep available reserves out of new expeditionary armies on a
+	// depleted front. Retaking visible home cities and local defence
+	// remain possible; do not disband existing armies in contact.
+	const bool regroup = (eAIOperationType == AI_OPERATION_BASIC_CITY_ATTACK ||
+		eAIOperationType == AI_OPERATION_PURE_NAVAL_CITY_ATTACK) && ShouldSPRegroup(eEnemy);
+
 	// Build a list of all the possible start city/target city pairs
 	static CvWeightedVector<CvMilitaryTarget, SAFE_ESTIMATE_NUM_CITIES* 10, true> prelimWeightedTargetList;
 	prelimWeightedTargetList.clear();
@@ -1113,6 +1907,13 @@ CvMilitaryTarget CvMilitaryAI::FindBestAttackTarget(AIOperationTypes eAIOperatio
 			}
 			if(pEnemyCity->plot()->isRevealed(m_pPlayer->getTeam()))
 			{
+				// The old naval choices run after the land army starts. IsCityAlreadyTargeted sees operations only
+				if(!bBarbarians && kEnemy.isMajorCiv() && UsesWarArmies() &&
+				        m_kArmies.FindOfTarget(*pEnemyCity) != NULL)
+					continue;
+				if(regroup && (!pEnemyCity->plot()->isVisible(m_pPlayer->getTeam(), false) ||
+					pEnemyCity->getOriginalOwner() != m_pPlayer->GetID()))
+					continue;
 				CvMilitaryTarget target;
 				int iWeight;
 				target.m_pMusterCity = pFriendlyCity;
@@ -1145,6 +1946,12 @@ CvMilitaryTarget CvMilitaryAI::FindBestAttackTarget(AIOperationTypes eAIOperatio
 					}
 
 					if (!pFriendlyCity->isCoastal() && target.m_bAttackBySea)
+					{
+						continue;
+					}
+					// Leave a failed land hunt out of the shortlist. A naval operation can still go there.
+					if(bBarbarians && !target.m_bAttackBySea && eAIOperationType == AI_OPERATION_BASIC_CITY_ATTACK &&
+					        UsesWarArmies() && GC.getSP_ARMY_KING_HUNTS() > 0 && m_kArmies.IsRestingTarget(*pEnemyCity))
 					{
 						continue;
 					}
@@ -1471,6 +2278,39 @@ int CvMilitaryAI::ScoreTarget(CvMilitaryTarget& target, AIOperationTypes eAIOper
 	uliRtnValue *= (unsigned long long)iEconomicValue;
 
 	uliRtnValue /= 10;
+
+	// At war, screen out expensive, poorly supported operations in favour
+	// of worthwhile objectives. Do not read new information through fog.
+	CvCity* objective = target.m_pTargetCity;
+	const PlayerTypes enemy = objective->getOwner();
+	if(SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman() &&
+		enemy >= 0 && enemy < MAX_MAJOR_CIVS && GET_TEAM(m_pPlayer->getTeam()).isAtWar(objective->getTeam()) &&
+		objective->plot()->isVisible(m_pPlayer->getTeam(), false))
+	{
+		const int value = SPWarObjective::Value(objective->getPopulation(), objective->isCapital() || objective->IsOriginalCapital(),
+			objective->getOriginalOwner() == m_pPlayer->GetID(), objective->getNumWorldWonders() > 0);
+		const CvDiplomacyAI& diplo = *m_pPlayer->GetDiplomacyAI();
+		const WarStateTypes state = diplo.GetWarState(enemy);
+		const int campaign = SPWarObjective::CampaignPercent(value, target.m_iPathLength, iRatio,
+			diplo.GetWarDamageLevel(enemy) >= WAR_DAMAGE_LEVEL_MAJOR, state == WAR_STATE_DEFENSIVE || state == WAR_STATE_NEARLY_DEFEATED);
+		const int sustain = SPWarLosses::CampaignPercent(GetSPWarPressure(enemy), value, target.m_iPathLength,
+			objective->getOriginalOwner() == m_pPlayer->GetID(), objective->isCapital() || objective->IsOriginalCapital());
+		const bool priority = objective->getOriginalOwner() == m_pPlayer->GetID() ||
+			objective->isCapital() || objective->IsOriginalCapital();
+		const int retention = m_spCampaign.CampaignPercent(objective->plot()->GetPlotIndex(),
+			GC.getGame().getElapsedGameTurns(), priority);
+		const int stretch = GetSPFrontStretch(objective->plot());
+		const int budget = GetSPBudgetPressure(enemy);
+		// Restore the budget discount only for a reachable, damaged city
+		// with local parity. Keep distance, reversal and occupation checks.
+		const bool focus = IsSPResuming(enemy) && iRatio >= 100 && stretch <= 1 &&
+			target.m_iPathLength <= 8 && objective->getDamage() * 3 >= objective->GetMaxHitPoints() &&
+			GetSPReversals(objective->plot()->GetPlotIndex()) == 0;
+		const int funding = SPCampaignProgress::CommitPercent(stretch, focus ? 0 : budget, priority);
+		const int weight = campaign * sustain * retention * funding / 1000000;
+		// Scale without overflowing even at the top of the unsigned range.
+		uliRtnValue = uliRtnValue / 100 * weight + (uliRtnValue % 100) * weight / 100;
+	}
 
 	// 64 bits up to here: the product passed 32 bits for large late-game cities, and masking the
 	// wrapped value produced an arbitrary (sometimes very small) score for the fattest target.
@@ -2170,6 +3010,9 @@ void CvMilitaryAI::UpdateBaseData()
 	m_iNumLandUnitsInArmies = 0;
 	m_iNumNavalUnitsInArmies = 0;
 
+	const bool bSPArmy = SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv();
+	const bool bWarArmies = UsesWarArmies();
+	const int iArmor = bSPArmy ? GC.getInfoTypeForString("UNITCOMBAT_ARMOR", true) : -1;
 	for(pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
 	{
 		// Don't count civilians or exploration units
@@ -2178,14 +3021,28 @@ void CvMilitaryAI::UpdateBaseData()
 
 		if (pLoopUnit->getDomainType() == DOMAIN_LAND)
 		{
-			m_iNumLandUnits++;
+			const SPLandRole role = bSPArmy ? GetSPLandRole(*pLoopUnit, iArmor) : SP_OTHER;
+			if(bSPArmy && role == SP_OTHER)
+				continue;
 
-			if (pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX)
+			m_iNumLandUnits++;
+			if(pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX || (bWarArmies && CvCivArmies::IsCommanded(*pLoopUnit)))
 			{
 				m_iNumLandUnitsInArmies++;
 			}
 
-			if (pLoopUnit->IsCanAttackRanged())
+			if(bSPArmy)
+			{
+				if(role == SP_ANTIAIR)
+					m_iNumAntiAirUnits++;
+				else if(role == SP_MOBILE)
+					m_iNumMobileLandUnits++;
+				else if(role == SP_RANGED)
+					m_iNumRangedLandUnits++;
+				else
+					m_iNumMeleeLandUnits++;
+			}
+			else if (pLoopUnit->IsCanAttackRanged())
 			{
 				m_iNumRangedLandUnits++;
 			}
@@ -2207,7 +3064,7 @@ void CvMilitaryAI::UpdateBaseData()
 		{
 			m_iNumNavalUnits++;
 
-			if (pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX)
+			if(pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX || (bWarArmies && CvCivArmies::IsCommanded(*pLoopUnit)))
 			{
 				m_iNumNavalUnitsInArmies++;
 			}
@@ -2250,15 +3107,16 @@ void CvMilitaryAI::UpdateBaseData()
 	iNumUnitsWanted += m_pPlayer->GetNumUnitsWithUnitAI(UNITAI_SETTLE, true);
 
 #if defined(MOD_AI_SMART_V3)
-	int iDifficulty = MOD_AI_SMART_V3 ? 200 - GC.getGame().getHandicapInfo().getAIUnitCostPercent() : 100;
-	// Lets add the percentage difference based on unit maintenance.
-	iNumUnitsWanted = (iNumUnitsWanted * iDifficulty) / 100;
+	// The maintenance multiplier applies to the reserves, and with the new war AI also to the strike forces.
+	// It is independent of the flat difficulty bonus used by the original AI.
+	const int iMilitaryScale = MOD_AI_SMART_V3 ? 200 - GC.getGame().getHandicapInfo().getAIUnitCostPercent() : 100;
+	iNumUnitsWanted = (iNumUnitsWanted * iMilitaryScale) / 100;
 #endif
 	m_iMandatoryReserveSize = (int)((float)iNumUnitsWanted * fMultiplier);
 
 	// add in a few for the difficulty level (all above Chieftain are boosted)
 #if defined(MOD_AI_SMART_V3)
-	iDifficulty = MOD_AI_SMART_V3 ? 0 : max(0,GC.getGame().getHandicapInfo().GetID() - 1);
+	const int iDifficulty = MOD_AI_SMART_V3 ? 0 : max(0,GC.getGame().getHandicapInfo().GetID() - 1);
 #else
 	int iDifficulty = max(0,GC.getGame().getHandicapInfo().GetID() - 1);
 #endif
@@ -2313,7 +3171,7 @@ void CvMilitaryAI::UpdateBaseData()
 #if defined(MOD_AI_SMART_V3)
 		if (MOD_AI_SMART_V3)
 		{
-			iNumUnitsWanted = (iNumUnitsWanted * iDifficulty) / 125;
+			iNumUnitsWanted = (iNumUnitsWanted * (SP_SMART_WAR_AI_ON ? iMilitaryScale : iDifficulty)) / 125;
 
 			iNumUnitsWanted = (int)((float)iNumUnitsWanted * fMultiplier);
 
@@ -2344,27 +3202,26 @@ void CvMilitaryAI::UpdateBaseData()
 #endif
 }
 
-/// Update how we're doing on defensive units
-void CvMilitaryAI::UpdateDefenseState()
+/// Update how we're doing on defensive units and pass the recommended navy size to this turn's operations
+int CvMilitaryAI::UpdateDefenseState()
 {
 	AI_PERF_FORMAT("Military-AI-perf.csv", ("UpdateDefenseState, Turn %03d, %s", GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription()) );
 
-	int iLandUnitsNotInArmies;
-	int iNavalUnitsNotInArmies;
+	// Committed units cannot fill the home reserve, but already count towards
+	// the national strike force. Subtract them only for the critical check.
+	const bool bSPArmy = SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv();
+	const int iReserveUnits = bSPArmy ? m_iNumLandUnits - m_iNumLandUnitsInArmies : m_iNumLandUnits;
+	const int iNavalUnitsNotInArmies = m_iNumNavalUnits;
 
-	// Derive data we'll need
-	iLandUnitsNotInArmies = m_iNumLandUnits;
-	iNavalUnitsNotInArmies = m_iNumNavalUnits;
-
-	if(iLandUnitsNotInArmies < m_iMandatoryReserveSize)
+	if(iReserveUnits < m_iMandatoryReserveSize)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_CRITICAL;
 	}
-	else if(iLandUnitsNotInArmies < m_iRecommendedMilitarySize)
+	else if(m_iNumLandUnits < m_iRecommendedMilitarySize)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEEDED;
 	}
-	else if(iLandUnitsNotInArmies < m_iRecommendedMilitarySize * 5 / 4)
+	else if(m_iNumLandUnits < m_iRecommendedMilitarySize * 5 / 4)
 	{
 		m_eLandDefenseState = DEFENSE_STATE_NEUTRAL;
 	}
@@ -2374,6 +3231,7 @@ void CvMilitaryAI::UpdateDefenseState()
 	}
 
 	int iNavySize = MilitaryAIHelpers::ComputeRecommendedNavySize(m_pPlayer);
+	m_iNavyReserve = iNavySize;
 
 	if(iNavalUnitsNotInArmies <= (iNavySize / 2))
 	{
@@ -2391,6 +3249,7 @@ void CvMilitaryAI::UpdateDefenseState()
 	{
 		m_eNavalDefenseState = DEFENSE_STATE_ENOUGH;
 	}
+	return iNavySize;
 }
 
 /// Count up barbarian camps and units visible to us
@@ -2548,9 +3407,21 @@ void CvMilitaryAI::WarStateChange(PlayerTypes ePlayer, WarStateTypes eNewWarStat
 }
 
 /// Start or stop military strategies to get flavors set properly
-void CvMilitaryAI::UpdateMilitaryStrategies()
+void CvMilitaryAI::UpdateMilitaryStrategies(const SPMilitaryPlan& plan)
 {
 	AI_PERF_FORMAT("Military-AI-perf.csv", ("UpdateMilitaryStrategies, Turn %03d, %s", GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription()) );
+
+	const bool planned = plan.phase != SPMilitaryPlan::LEGACY;
+	const bool shortArmy = m_eLandDefenseState >= DEFENSE_STATE_NEEDED;
+	int rangedDemand = 0;
+	int mobileDemand = 0;
+	if(planned)
+	{
+		const int ranged = m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_RANGED"));
+		const int mobile = m_pPlayer->GetGrandStrategyAI()->GetPersonalityAndGrandStrategy((FlavorTypes)GC.getInfoTypeForString("FLAVOR_MOBILE"));
+		rangedDemand = plan.RoleDemand(ranged, m_iNumRangedLandUnits, m_iNumMeleeLandUnits, false, shortArmy);
+		mobileDemand = plan.RoleDemand(mobile, m_iNumMobileLandUnits, m_iNumMeleeLandUnits, true, shortArmy);
+	}
 
 	int iStrategiesLoop = 0;
 
@@ -2618,6 +3489,17 @@ void CvMilitaryAI::UpdateMilitaryStrategies()
 			}
 		}
 
+		// A treaty should release stale wartime production pressure immediately.
+		// A genuine home shortfall will still pass the ordinary defense test.
+		if(plan.phase == SPMilitaryPlan::RECOVERY && IsUsingStrategy(eStrategy))
+		{
+			const CvString name = pStrategy->GetType();
+			if(name == "MILITARYAISTRATEGY_EMPIRE_DEFENSE" || name == "MILITARYAISTRATEGY_EMPIRE_DEFENSE_CRITICAL" ||
+				name == "MILITARYAISTRATEGY_NEED_RANGED_EARLY" || name == "MILITARYAISTRATEGY_WAR_MOBILIZATION" ||
+				name == "MILITARYAISTRATEGY_AT_WAR")
+				bTestStrategyEnd = true;
+		}
+
 		// Check Strategy Triggers
 		// Functionality and existence of specific Strategies is hardcoded here, but data is stored in XML so it's easier to modify
 
@@ -2650,9 +3532,9 @@ void CvMilitaryAI::UpdateMilitaryStrategies()
 				else if(strStrategyName == "MILITARYAISTRATEGY_NEED_NAVAL_UNITS_CRITICAL")
 					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_NeedNavalUnitsCritical(m_pPlayer);
 				else if(strStrategyName == "MILITARYAISTRATEGY_WAR_MOBILIZATION")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_WarMobilization(eStrategy, m_pPlayer);
+					bStrategyShouldBeActive = plan.phase != SPMilitaryPlan::RECOVERY && MilitaryAIHelpers::IsTestStrategy_WarMobilization(eStrategy, m_pPlayer);
 				else if(strStrategyName == "MILITARYAISTRATEGY_AT_WAR")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_AtWar(m_pPlayer);
+					bStrategyShouldBeActive = plan.phase != SPMilitaryPlan::RECOVERY && MilitaryAIHelpers::IsTestStrategy_AtWar(m_pPlayer);
 				else if(strStrategyName == "MILITARYAISTRATEGY_MINOR_CIV_GENERAL_DEFENSE")
 					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_MinorCivGeneralDefense();
 				else if(strStrategyName == "MILITARYAISTRATEGY_MINOR_CIV_THREAT_ELEVATED")
@@ -2666,15 +3548,16 @@ void CvMilitaryAI::UpdateMilitaryStrategies()
 				else if(strStrategyName == "MILITARYAISTRATEGY_LOSING_WARS")
 					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_LosingWars(m_pPlayer);
 				else if(strStrategyName == "MILITARYAISTRATEGY_NEED_RANGED")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_NeedRangedUnits(m_pPlayer, m_iNumRangedLandUnits, m_iNumMeleeLandUnits);
+					bStrategyShouldBeActive = planned ? rangedDemand < 0 : MilitaryAIHelpers::IsTestStrategy_NeedRangedUnits(m_pPlayer, m_iNumRangedLandUnits, m_iNumMeleeLandUnits);
 				else if(strStrategyName == "MILITARYAISTRATEGY_ENOUGH_RANGED")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_EnoughRangedUnits(m_pPlayer, m_iNumRangedLandUnits, m_iNumMeleeLandUnits);
+					bStrategyShouldBeActive = planned ? rangedDemand > 0 : MilitaryAIHelpers::IsTestStrategy_EnoughRangedUnits(m_pPlayer, m_iNumRangedLandUnits, m_iNumMeleeLandUnits);
 				else if(strStrategyName == "MILITARYAISTRATEGY_NEED_RANGED_EARLY")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_NeedRangedDueToEarlySneakAttack(m_pPlayer);
+					bStrategyShouldBeActive = planned ? (plan.phase == SPMilitaryPlan::PREPARE && rangedDemand < 0) :
+						MilitaryAIHelpers::IsTestStrategy_NeedRangedDueToEarlySneakAttack(m_pPlayer);
 				else if(strStrategyName == "MILITARYAISTRATEGY_NEED_MOBILE")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_NeedMobileUnits(m_pPlayer, m_iNumMobileLandUnits, m_iNumMeleeLandUnits);
+					bStrategyShouldBeActive = planned ? mobileDemand < 0 : MilitaryAIHelpers::IsTestStrategy_NeedMobileUnits(m_pPlayer, m_iNumMobileLandUnits, m_iNumMeleeLandUnits);
 				else if(strStrategyName == "MILITARYAISTRATEGY_ENOUGH_MOBILE")
-					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_EnoughMobileUnits(m_pPlayer, m_iNumMobileLandUnits, m_iNumMeleeLandUnits);
+					bStrategyShouldBeActive = planned ? mobileDemand > 0 : MilitaryAIHelpers::IsTestStrategy_EnoughMobileUnits(m_pPlayer, m_iNumMobileLandUnits, m_iNumMeleeLandUnits);
 				else if(strStrategyName == "MILITARYAISTRATEGY_NEED_AIR")
 					bStrategyShouldBeActive = MilitaryAIHelpers::IsTestStrategy_NeedAirUnits(m_pPlayer, m_iNumAirUnits, m_iNumMeleeLandUnits);
 				else if(strStrategyName == "MILITARYAISTRATEGY_ENOUGH_AIR")
@@ -2833,6 +3716,8 @@ bool CvMilitaryAI::PlansBarbarianSieges()
 	return GC.getBARBARIAN_SIEGES() > 0 && CvBarbarianTribes::IsEnabled();
 }
 
+static const int SP_CITY_GUARD_RADIUS = 3;
+
 /// Is this unit close enough to one of our cities to defend it?
 bool CvMilitaryAI::IsAtHome(const CvUnit& kUnit) const
 {
@@ -2847,7 +3732,7 @@ bool CvMilitaryAI::IsAtHome(const CvUnit& kUnit) const
 	int iLoop;
 	for(const CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 	{
-		if(plotDistance(pLoopCity->getX(), pLoopCity->getY(), kUnit.getX(), kUnit.getY()) <= 3)
+		if(plotDistance(pLoopCity->getX(), pLoopCity->getY(), kUnit.getX(), kUnit.getY()) <= SP_CITY_GUARD_RADIUS)
 		{
 			return true;
 		}
@@ -2858,25 +3743,31 @@ bool CvMilitaryAI::IsAtHome(const CvUnit& kUnit) const
 /// Is this one of the troops on land that a siege of barbarians could take from the defense?
 static bool IsHomeTroop(const CvUnit& kUnit)
 {
-	return kUnit.getDomainType() == DOMAIN_LAND && kUnit.IsCanAttack() && kUnit.getArmyID() == FFreeList::INVALID_INDEX && kUnit.AI_getUnitAIType() != UNITAI_EXPLORE;
+	return kUnit.getDomainType() == DOMAIN_LAND && kUnit.IsCanAttack() && kUnit.getArmyID() == FFreeList::INVALID_INDEX && !CvCivArmies::IsCommanded(kUnit) && kUnit.AI_getUnitAIType() != UNITAI_EXPLORE;
 }
 
-/// The units (IDs) that do not leave for a siege of barbarians: the garrison of each city, or else the unit that is closest to it
-std::vector<int> CvMilitaryAI::GetCityGuards() const
+/// The units (IDs) that do not leave for a siege of barbarians: the garrison of each city, or else the unit that is closest to it. A garrison
+/// that belongs to a field army will leave with it, so that city needs somebody else
+std::vector<int> CvMilitaryAI::GetCityGuards(bool bFieldArmy) const
 {
 	std::vector<int> viGuards;
 	int iCityLoop;
 	for(const CvCity* pLoopCity = m_pPlayer->firstCity(&iCityLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iCityLoop))
 	{
 		const CvUnit* pGuard = pLoopCity->GetGarrisonedUnit();
+		if(pGuard != NULL && (bFieldArmy ? !CvCivArmies::IsFreeToJoin(*pGuard) : CvCivArmies::IsCommanded(*pGuard)))
+		{
+			pGuard = NULL;
+		}
 		if(pGuard == NULL)
 		{
-			int iBestDistance = 4;
+			int iBestDistance = SP_CITY_GUARD_RADIUS + 1;
 			int iUnitLoop;
 			for(const CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iUnitLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iUnitLoop))
 			{
 				const int iDistance = plotDistance(pLoopCity->getX(), pLoopCity->getY(), pLoopUnit->getX(), pLoopUnit->getY());
-				if(iDistance < iBestDistance && IsHomeTroop(*pLoopUnit) && std::find(viGuards.begin(), viGuards.end(), pLoopUnit->GetID()) == viGuards.end())
+				if(iDistance < iBestDistance && IsHomeTroop(*pLoopUnit) && (!bFieldArmy || CvCivArmies::IsFreeToJoin(*pLoopUnit)) &&
+				        std::find(viGuards.begin(), viGuards.end(), pLoopUnit->GetID()) == viGuards.end())
 				{
 					pGuard = pLoopUnit;
 					iBestDistance = iDistance;
@@ -2951,13 +3842,13 @@ static bool CanTakeCity(const CvUnit& kUnit)
 }
 
 /// How many of the land units at home can go against barbarians? Enough stay for the defense, and at least as many as there are cities
-int CvMilitaryAI::GetNumSpareLandUnits() const
+int CvMilitaryAI::GetNumSpareLandUnits(bool bFieldArmy) const
 {
 	int iUnits = 0;
 	int iLoop;
 	for(const CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
 	{
-		if(IsHomeTroop(*pLoopUnit) && IsAtHome(*pLoopUnit))
+		if(IsHomeTroop(*pLoopUnit) && IsAtHome(*pLoopUnit) && (!bFieldArmy || CvCivArmies::IsFreeToJoin(*pLoopUnit)))
 		{
 			iUnits++;
 		}
@@ -2998,23 +3889,30 @@ static bool IsSeaSlot(const CvFormationSlotEntry& kSlot)
 }
 
 /// Do we have the land units for this formation near this city, and how strong would they be? Those that it cannot do without come first,
-/// and the strongest units, as in the operation
-bool CvMilitaryAI::FindBarbarianSiegeForce(MultiunitFormationTypes eFormation, const CvPlot* pMusterPlot, int& iPower) const
+/// and the strongest units, as in the operation. pviUnits gets their IDs; they are only good if the answer is yes
+bool CvMilitaryAI::FindBarbarianSiegeForce(MultiunitFormationTypes eFormation, const CvPlot* pMusterPlot, int& iPower, std::vector<int>* pviUnits) const
 {
 	iPower = 0;
+	if(pviUnits != NULL)
+	{
+		pviUnits->clear();
+	}
 	CvMultiUnitFormationInfo* pkFormation = GC.getMultiUnitFormationInfo(eFormation);
-	int iSpare = GetNumSpareLandUnits();
+	const bool bFieldArmy = pviUnits != NULL;
+	int iSpare = GetNumSpareLandUnits(bFieldArmy);
 	if(pkFormation == NULL)
 	{
 		return false;
 	}
 
-	const std::vector<int> viGuards = GetCityGuards();
+	const std::vector<int> viGuards = GetCityGuards(bFieldArmy);
 	std::vector<const CvUnit*> vpUnits;
 	int iLoop;
 	for(const CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
 	{
-		if(IsFitForBarbarianSiege(*pLoopUnit) && IsFreeForBarbarianSiege(*pLoopUnit, pMusterPlot, viGuards, 1))
+		if(IsFitForBarbarianSiege(*pLoopUnit) && (!bFieldArmy || (CvCivArmies::IsFreeToJoin(*pLoopUnit) &&
+		        pLoopUnit->canMove() && !pLoopUnit->TurnProcessed() && !pLoopUnit->isEmbarked())) &&
+		        IsFreeForBarbarianSiege(*pLoopUnit, pMusterPlot, viGuards, 1))
 		{
 			vpUnits.push_back(pLoopUnit);
 		}
@@ -3047,6 +3945,10 @@ bool CvMilitaryAI::FindBarbarianSiegeForce(MultiunitFormationTypes eFormation, c
 				iPower += (*itFound)->GetPower();
 				iTakers += CanTakeCity(**itFound) ? 1 : 0;
 				iSpare -= IsAtHome(**itFound) ? 1 : 0;
+				if(pviUnits != NULL)
+				{
+					pviUnits->push_back((*itFound)->GetID());
+				}
 				vpUnits.erase(itFound);
 			}
 			else if(iPass == 0)
@@ -3075,7 +3977,7 @@ bool CvMilitaryAI::CanReachBarbarianCity(const CvPlot* pMusterPlot, CvPlot* pTar
 }
 
 /// The army for a siege of barbarians: the usual one if there are enough troops, or else a small one. NO_MUFORMATION without either
-MultiunitFormationTypes CvMilitaryAI::GetBarbarianSiegeFormation(const CvPlot* pMusterPlot, int* piPower) const
+MultiunitFormationTypes CvMilitaryAI::GetBarbarianSiegeFormation(const CvPlot* pMusterPlot, int* piPower, std::vector<int>* pviUnits) const
 {
 	const bool bBigger = GC.getGame().getHandicapInfo().GetID() > 4 && !(GC.getMap().GetAIMapHint() & 1);
 	const MultiunitFormationTypes aeFormations[] = {MUFORMATION_BIGGER_CITY_ATTACK_FORCE, MUFORMATION_BASIC_CITY_ATTACK_FORCE, MUFORMATION_SMALL_CITY_ATTACK_FORCE};
@@ -3083,7 +3985,7 @@ MultiunitFormationTypes CvMilitaryAI::GetBarbarianSiegeFormation(const CvPlot* p
 	MultiunitFormationTypes eBest = NO_MUFORMATION;
 	for(int i = bBigger ? 0 : 1; i < 3 && eBest == NO_MUFORMATION; i++)
 	{
-		if(FindBarbarianSiegeForce(aeFormations[i], pMusterPlot, iPower))
+		if(FindBarbarianSiegeForce(aeFormations[i], pMusterPlot, iPower, pviUnits))
 		{
 			eBest = aeFormations[i];
 		}
@@ -3190,8 +4092,42 @@ int CvMilitaryAI::GetBarbarianCityValue(const CvCity& kCity) const
 	return max(0, iPercent);
 }
 
-/// Do we need our troops against somebody else, or for our own cities? Then barbarian cities have to wait
+/// The national reserve is already set. A field decision needs no private assessment of a rival's strength
 bool CvMilitaryAI::IsNeededAtHome()
+{
+	if(!CvCivArmies::IsActive(*m_pPlayer))
+		return IsNeededForOperation();
+	if(CountFreeLandTroops() < GetMandatoryReserveSize())
+		return true;
+	const TeamTypes eTeam = m_pPlayer->getTeam();
+	const int iRange = GC.getSP_ARMY_DEFENSE_RANGE();
+	int iLoop;
+	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
+	{
+		if(pCity->getDamage() * 2 >= pCity->GetMaxHitPoints())
+			return true;
+		for(int dx = -iRange; dx <= iRange; dx++)
+		{
+			for(int dy = -iRange; dy <= iRange; dy++)
+			{
+				const CvPlot* pPlot = plotXYWithRangeCheck(pCity->getX(), pCity->getY(), dx, dy, iRange);
+				if(pPlot == NULL || !pPlot->isVisible(eTeam, false))
+					continue;
+				for(int i = 0; i < pPlot->getNumUnits(); i++)
+				{
+					const CvUnit* pUnit = pPlot->getUnitByIndex(i);
+					if(pUnit != NULL && !pUnit->isInvisible(eTeam, false) && !pUnit->isDelayedDeath() &&
+					        pUnit->IsCanAttack() && !pUnit->isEmbarked() && GET_TEAM(eTeam).isAtWar(pUnit->getTeam()))
+						return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+/// Keep the original home test for an ordinary operation against barbarians
+bool CvMilitaryAI::IsNeededForOperation()
 {
 	const MilitaryAIStrategyTypes eCriticalDefenses = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_EMPIRE_DEFENSE_CRITICAL");
 	if(eCriticalDefenses != NO_MILITARYAISTRATEGY && IsUsingStrategy(eCriticalDefenses))
@@ -3248,37 +4184,91 @@ void CvMilitaryAI::ReviewBarbarianSiege()
 	CvArmyAI* pArmy = (pSiege->GetFirstArmyID() != -1) ? m_pPlayer->getArmyAI(pSiege->GetFirstArmyID()) : NULL;
 	if(pCity == NULL || !pCity->isBarbarian())
 	{
+		CvSiegeLog::End(CvSiegeLog::WHO_OPERATION, m_pPlayer->GetID(), pSiege->GetID(), BARBARIAN_PLAYER, -1, 0, 0, 1);
+		pSiege->SetSiegeTurn(-1);	// no second line in the siege log
 		pSiege->Kill(AI_ABORT_TARGET_ALREADY_CAPTURED);
 	}
-	else if(!PlansBarbarianSieges() || IsNeededAtHome() || (pSiege->GetOperationType() == AI_OPERATION_NAVAL_ATTACK && GC.getBARBARIAN_SIEGE_BY_SEA() <= 0))
+	else if(!PlansBarbarianSieges() || ((SP_SMART_WAR_AI_ON && GC.getSP_ARMY_KING_HUNTS() > 0 && CvCivArmies::IsActive(*m_pPlayer)) ? IsNeededAtHome() : IsNeededForOperation()) || (pSiege->GetOperationType() == AI_OPERATION_NAVAL_ATTACK && GC.getBARBARIAN_SIEGE_BY_SEA() <= 0))
 	{
+		CvSiegeLog::End(CvSiegeLog::WHO_OPERATION, m_pPlayer->GetID(), pSiege->GetID(), BARBARIAN_PLAYER, pCity->GetID(), 0, 0, 2);
+		pSiege->SetSiegeTurn(-1);	// no second line in the siege log
 		pSiege->Kill(AI_ABORT_WAR_STATE_CHANGE);
 	}
 	else if(pArmy == NULL || pSiege->GetOperationState() == AI_OPERATION_STATE_RECRUITING_UNITS || (__int64)GetLandPower(*m_pPlayer, *pArmy) * 100 < (__int64)GetBarbarianDefense(*pCity) * GC.getBARBARIAN_SIEGE_RETREAT_PERCENT())
 	{
+		CvSiegeLog::End(CvSiegeLog::WHO_OPERATION, m_pPlayer->GetID(), pSiege->GetID(), BARBARIAN_PLAYER, pCity->GetID(), 0, 0, 3);
+		pSiege->SetSiegeTurn(-1);	// no second line in the siege log
 		pSiege->Kill(AI_ABORT_HALF_STRENGTH);
 	}
 	else if(GC.getGame().getGameTurn() - pSiege->GetSiegeTurn() > GC.getBARBARIAN_SIEGE_MAX_TURNS())
 	{
+		CvSiegeLog::End(CvSiegeLog::WHO_OPERATION, m_pPlayer->GetID(), pSiege->GetID(), BARBARIAN_PLAYER, pCity->GetID(), 0, 0, 4);
+		pSiege->SetSiegeTurn(-1);	// no second line in the siege log
 		pSiege->Kill(AI_ABORT_LOST_PATH);	// they are stuck
 	}
 }
 
-/// Send spare troops to a barbarian city, if we know one that they can take
-void CvMilitaryAI::StartBarbarianSiege()
+/// Is a field army after the city of a barbarian king? There is one siege at a time, as an army or as an operation
+static bool HasKingHunt(const CvCivArmies& kArmies)
 {
-	if(!PlansBarbarianSieges() || m_pPlayer->isMinorCiv() || m_pPlayer->isBarbarian() || GET_PLAYER(BARBARIAN_PLAYER).getNumCities() <= 0 || GetBarbarianSiege() != NULL)
+	const std::vector<CvCivArmy>& vArmies = kArmies.GetAll();
+	for(size_t i = 0; i < vArmies.size(); i++)
+	{
+		if(vArmies[i].eGoal == CvCivArmy::GOAL_KING_CITY && vArmies[i].eEnded == CvCivArmy::END_NONE)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Send a field army to a barbarian city, if the troops that we can spare would take it soon, as far as we know. It asks for one estimate, because
+/// each costs a search for ways. The army acts in this same turn, and its review calls it off (CvCivArmies::MakePlans)
+void CvMilitaryAI::StartKingHunt(const CvMilitaryTarget& kTarget, RaidCheck& kRaid)
+{
+	if(m_kArmies.CountRunning() >= GC.getSP_ARMY_MAX() || m_kArmies.IsRestingTarget(*kTarget.m_pTargetCity))
 	{
 		return;
 	}
-	if(IsNeededAtHome())
+	const CvPlot* pMusterPlot = kTarget.m_pMusterCity->plot();
+	std::vector<int> viUnits;
+	if(GetBarbarianSiegeFormation(pMusterPlot, NULL, &viUnits) == NO_MUFORMATION || (int)viUnits.size() < GC.getSP_ARMY_MIN_UNITS())
+	{
+		return;
+	}
+	bool bChecked;
+	const int iTurns = m_kArmies.Estimate(viUnits, *kTarget.m_pTargetCity, NULL, &bChecked);
+	if(!bChecked || iTurns <= GC.getSP_ARMY_KING_SIEGE_TURNS())
+		kRaid.bBlocked = true;
+	if(iTurns > GC.getSP_ARMY_KING_SIEGE_TURNS())
+	{
+		return;
+	}
+	m_kArmies.Start(CvCivArmy::GOAL_KING_CITY, CvFieldArmy::STRATEGY_INVADE, *kTarget.m_pTargetCity, viUnits, kTarget.m_pMusterCity->GetID());
+}
+
+/// Send spare troops to a barbarian city, if we know one that they can take
+void CvMilitaryAI::StartBarbarianSiege(RaidCheck& kRaid)
+{
+	if(!PlansBarbarianSieges() || m_pPlayer->isMinorCiv() || m_pPlayer->isBarbarian() || GET_PLAYER(BARBARIAN_PLAYER).getNumCities() <= 0 || GetBarbarianSiege() != NULL || HasKingHunt(m_kArmies))
+	{
+		return;
+	}
+	const bool bFieldHunt = SP_SMART_WAR_AI_ON && GC.getSP_ARMY_KING_HUNTS() > 0 && CvCivArmies::IsActive(*m_pPlayer);
+	if(bFieldHunt ? IsNeededAtHome() : IsNeededForOperation())
 	{
 		return;
 	}
 
-	const CvMilitaryTarget kTarget = FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, BARBARIAN_PLAYER);
+	const CvMilitaryTarget kTarget = bFieldHunt ? FindKnownHunt() : FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, BARBARIAN_PLAYER);
 	if(kTarget.m_pTargetCity == NULL)
 	{
+		return;
+	}
+	// A field army does not cross the sea, so the operation goes there
+	if(bFieldHunt && !kTarget.m_bAttackBySea)
+	{
+		StartKingHunt(kTarget, kRaid);
 		return;
 	}
 	CvAIOperation* pSiege = m_pPlayer->addAIOperation(kTarget.m_bAttackBySea ? AI_OPERATION_NAVAL_ATTACK : AI_OPERATION_BASIC_CITY_ATTACK, BARBARIAN_PLAYER, kTarget.m_pTargetCity->getArea(), kTarget.m_pTargetCity, kTarget.m_pMusterCity);
@@ -3296,14 +4286,1131 @@ void CvMilitaryAI::StartBarbarianSiege()
 		const CvUnit* pUnit = m_pPlayer->getUnit(iUnitID);
 		iTakers += (pUnit != NULL && CanTakeCity(*pUnit)) ? 1 : 0;
 	}
-	if(iTakers < 2 || pSiege->GetOperationState() != AI_OPERATION_STATE_GATHERING_FORCES || (__int64)GetLandPower(*m_pPlayer, *pArmy) * 100 < (__int64)GetBarbarianDefense(*kTarget.m_pTargetCity) * GC.getBARBARIAN_SIEGE_STRENGTH_PERCENT())
+	if(iTakers < 2 || pSiege->GetOperationState() != AI_OPERATION_STATE_GATHERING_FORCES)
 	{
+		pSiege->SetSiegeTurn(-1);	// it never set out: no line in the siege log
 		pSiege->Kill(AI_ABORT_HALF_STRENGTH);
+		return;
+	}
+	const int iLandPower = GetLandPower(*m_pPlayer, *pArmy);
+	if((__int64)iLandPower * 100 < (__int64)GetBarbarianDefense(*kTarget.m_pTargetCity) * GC.getBARBARIAN_SIEGE_STRENGTH_PERCENT())
+	{
+		pSiege->SetSiegeTurn(-1);	// it never set out: no line in the siege log
+		pSiege->Kill(AI_ABORT_HALF_STRENGTH);
+		return;
+	}
+	CvSiegeLog::Begin(CvSiegeLog::WHO_OPERATION, m_pPlayer->GetID(), pSiege->GetID(), *kTarget.m_pTargetCity, 2, 0, iLandPower);
+}
+
+/// Do the land attacks of this civilization on cities of others go as field armies?
+bool CvMilitaryAI::UsesWarArmies() const
+{
+	return SP_SMART_WAR_AI_ON && GC.getSP_ARMY_WARS() > 0 && CvCivArmies::IsActive(*m_pPlayer);
+}
+
+/// Is this a civilization that we are at war with, and is now the time to attack it? Then eTargetValue says how good a target it is
+static bool IsAttackWanted(const CvPlayer& kPlayer, PlayerTypes eEnemy, TargetValueTypes& eTargetValue)
+{
+	CvDiplomacyAI* pDiplomacyAI = kPlayer.GetDiplomacyAI();
+	eTargetValue = NO_TARGET_VALUE;
+	if(eEnemy == kPlayer.GetID() || !pDiplomacyAI->IsPlayerValid(eEnemy))
+	{
+		return false;
+	}
+
+	// don't declare any operations if we are not at war, or in a defensive or nearly defeated state
+	const WarStateTypes eWarState = pDiplomacyAI->GetWarState(eEnemy);
+	if(eWarState == NO_WAR_STATE_TYPE || eWarState == WAR_STATE_DEFENSIVE || eWarState == WAR_STATE_NEARLY_DEFEATED)
+	{
+		return false;
+	}
+
+	const StrengthTypes eMilitaryStrength = pDiplomacyAI->GetPlayerMilitaryStrengthComparedToUs(eEnemy);
+	if(eMilitaryStrength <= STRENGTH_AVERAGE || (GC.getAI_MILITARY_IGNORE_BAD_ODDS() == 1))
+	{
+		eTargetValue = pDiplomacyAI->GetPlayerTargetValue(eEnemy);
+		return eTargetValue > TARGET_VALUE_IMPOSSIBLE;
+	}
+	return false;
+}
+
+/// What is a city of an enemy worth to us, if we set out from this city of ours? Its banner tells its size and whether it is a capital, and we
+/// remember how the war goes and what became of this place before. Nothing else is asked: neither its yields nor who defends it (ScoreTarget
+/// knows both, also in the fog). What only shows on the spot counts while we see it
+int CvMilitaryAI::GetArmyTargetWorth(const CvCity& kCity, const CvCity& kHomeCity) const
+{
+	CvPlot* pPlot = kCity.plot();
+	const PlayerTypes eEnemy = kCity.getOwner();
+	const bool bOurs = kCity.getOriginalOwner() == m_pPlayer->GetID();
+	const bool bCapital = kCity.isCapital() || kCity.IsOriginalCapital();
+	const bool bPriority = bOurs || bCapital;
+	const bool bWonder = pPlot->isVisible(m_pPlayer->getTeam(), false) && kCity.getNumWorldWonders() > 0;
+	const int iDistance = plotDistance(kCity.getX(), kCity.getY(), kHomeCity.getX(), kHomeCity.getY());
+
+	const int iValue = SPWarObjective::Value(kCity.getPopulation(), bCapital, bOurs, bWonder);
+	const int iSustain = SPWarLosses::CampaignPercent(GetSPWarPressure(eEnemy), iValue, iDistance, bOurs, bCapital);
+	const int iRetention = m_spCampaign.CampaignPercent(pPlot->GetPlotIndex(), GC.getGame().getElapsedGameTurns(), bPriority);
+	const int iFunding = SPCampaignProgress::CommitPercent(GetSPFrontStretch(pPlot), GetSPBudgetPressure(eEnemy), bPriority);
+	return max(1, (int)((__int64)iValue * iSustain * iRetention * iFunding / 10000));
+}
+
+/// Which sea borders this known coast? A fleet can approach only on a revealed edge of the city
+static bool KnowsCoast(const CvCity& kCity, TeamTypes eTeam, int iSea = -1)
+{
+	for(int i = 0; i < NUM_DIRECTION_TYPES; i++)
+	{
+		const CvPlot* pPlot = plotDirection(kCity.getX(), kCity.getY(), (DirectionTypes)i);
+		if(pPlot != NULL && pPlot->isRevealed(eTeam) && pPlot->isShallowWater() && (iSea < 0 || pPlot->getArea() == iSea))
+			return true;
+	}
+	return false;
+}
+
+/// Diplomacy decides whether to fight. Assess the objective from our own observations
+bool CvMilitaryAI::IsArmyEnemy(PlayerTypes eEnemy) const
+{
+	return eEnemy >= 0 && eEnemy < MAX_MAJOR_CIVS && eEnemy != m_pPlayer->GetID() && GET_PLAYER(eEnemy).isAlive() &&
+	        GET_TEAM(m_pPlayer->getTeam()).isHasMet(GET_PLAYER(eEnemy).getTeam()) &&
+	        GET_TEAM(m_pPlayer->getTeam()).isAtWar(GET_PLAYER(eEnemy).getTeam()) &&
+	        m_pDiplomacyAI->GetWarGoal(eEnemy) != WAR_GOAL_PEACE;
+}
+
+/// Prefer a direct land attack. At sea, gather at a known port within range
+void CvMilitaryAI::FindArmyTargets(std::vector<ArmyTarget>& vTargets, bool bRaid) const
+{
+	const TeamTypes eTeam = m_pPlayer->getTeam();
+	for(int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+	{
+		const PlayerTypes eEnemy = (PlayerTypes)iPlayerLoop;
+		if(!IsArmyEnemy(eEnemy))
+			continue;
+		const bool bResting = ShouldSPRegroup(eEnemy);
+		if(bRaid && bResting)	// pillage never recovers one of our cities
+			continue;
+		int iEnemyLoop;
+		for(CvCity* pCity = GET_PLAYER(eEnemy).firstCity(&iEnemyLoop); pCity != NULL; pCity = GET_PLAYER(eEnemy).nextCity(&iEnemyLoop))
+		{
+			if(!pCity->isRevealed(eTeam, false) || m_kArmies.IsRestingTarget(*pCity))
+			{
+				continue;
+			}
+			// While the front rests, we only take back what is ours, and only if we see it (FindBestAttackTarget has the same rule)
+			if(bResting && (!pCity->plot()->isVisible(eTeam, false) || pCity->getOriginalOwner() != m_pPlayer->GetID()))
+			{
+				continue;
+			}
+
+			const CvCity* pHomeCity = NULL;
+			int iHomeDistance = 0;
+			int iLoop;
+			for(const CvCity* pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
+			{
+				const int iDistance = plotDistance(pLoopCity->getX(), pLoopCity->getY(), pCity->getX(), pCity->getY());
+				const bool bOverseas = pLoopCity->getArea() != pCity->getArea();
+				if(iDistance > GC.getSP_ARMY_RANGE() || (bOverseas && (bRaid || GC.getSP_ARMY_SHIPS() < 2 || !KnowsCoast(*pLoopCity, eTeam))))
+					continue;
+				const bool bDirect = pHomeCity != NULL && pHomeCity->getArea() == pCity->getArea();
+				if(bOverseas && bDirect)
+					continue;
+				if(pHomeCity == NULL || (!bOverseas && !bDirect) || iDistance < iHomeDistance || (iDistance == iHomeDistance && pLoopCity->GetID() < pHomeCity->GetID()))
+				{
+					pHomeCity = pLoopCity;
+					iHomeDistance = iDistance;
+				}
+			}
+			if(pHomeCity == NULL || m_kArmies.FindOfTarget(*pCity) != NULL || m_pPlayer->IsCityAlreadyTargeted(pCity, NO_DOMAIN, 101))
+			{
+				continue;
+			}
+
+			ArmyTarget kTarget = ArmyTarget();
+			kTarget.pCity = pCity;
+			kTarget.iOwner = eEnemy;
+			kTarget.iCityID = pCity->GetID();
+			kTarget.iHomeCityID = pHomeCity->GetID();
+			kTarget.iDistance = iHomeDistance;
+			kTarget.iWorth = bRaid ? 0 : GetArmyTargetWorth(*pCity, *pHomeCity);
+			kTarget.iTurns = -1;
+			vTargets.push_back(kTarget);
+		}
+	}
+	if(!bRaid)
+		std::sort(vTargets.begin(), vTargets.end());
+}
+
+/// Operations, field armies and other duties may have taken troops since UpdateBaseData
+int CvMilitaryAI::CountFreeLandTroops() const
+{
+	int iUnits = 0;
+	int iLoop;
+	for(CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if(!pLoopUnit->IsCanAttack() || pLoopUnit->getDomainType() != DOMAIN_LAND || GetSPLandRole(*pLoopUnit, -1) == SP_OTHER)
+		{
+			continue;
+		}
+		if(CvCivArmies::IsFreeToJoin(*pLoopUnit) && !pLoopUnit->isCargo() && !pLoopUnit->isEmbarked())
+		{
+			iUnits++;
+		}
+	}
+	return iUnits;
+}
+
+/// Leave the national land reserve free
+int CvMilitaryAI::GetNumSpareForArmy() const
+{
+	return max(0, CountFreeLandTroops() - GetMandatoryReserveSize());
+}
+
+/// Is this land unit fit to set out with a field army? The tests of IsFitForBarbarianSiege, with the health that an army asks for
+static bool IsFitForArmy(const CvUnit& kUnit)
+{
+	return kUnit.getDomainType() == DOMAIN_LAND && kUnit.IsCanAttack() && CvCivArmies::IsFreeToJoin(kUnit) && kUnit.canRecruitFromTacticalAI()
+	       && kUnit.AI_getUnitAIType() != UNITAI_EXPLORE && kUnit.getDropRange() == 0
+	       && kUnit.GetCurrHitPoints() * 100 >= kUnit.GetMaxHitPoints() * GC.getSP_ARMY_RETURN_PERCENT()
+	       && kUnit.GetDeployFromOperationTurn() + GC.getAI_TACTICAL_MAP_TEMP_ZONE_TURNS() < GC.getGame().getGameTurn();
+}
+
+/// The unit turn (including waking units that waited last turn) follows the military decisions
+static bool IsReadyToMarch(const CvUnit& kUnit)
+{
+	return kUnit.canMove() && !kUnit.TurnProcessed() && !kUnit.IsBusy() && kUnit.GetLengthMissionQueue() == 0 &&
+	       !kUnit.isEmbarked() && !kUnit.isCargo();
+}
+
+/// A raid gets the last choice, after all city attacks and the home reserve
+void CvMilitaryAI::FindRaid()
+{
+	if(m_kArmies.CountRunning() != 0 || GetBasicAttackOperation(NO_PLAYER) || GetSneakAttackOperation(NO_PLAYER) ||
+	        GetShowOfForceOperation(NO_PLAYER) || GetCityStateAttackOperation(NO_PLAYER) || GetPureNavalAttackOperation(NO_PLAYER))
+	{
+		return;
+	}
+	const int iNeeded = max(1, GC.getSP_ARMY_RAID_MIN_UNITS());
+	if(GetNumSpareForArmy() < iNeeded)
+		return;
+
+	const std::vector<int> viGuards = GetCityGuards(true);
+	std::vector<int> viRaiders;
+	int iLoop;
+	for(CvUnit* pUnit = m_pPlayer->firstUnit(&iLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		// The body sends siege weapons to cover the column instead of looking for loot
+		if(IsFitForArmy(*pUnit) && IsReadyToMarch(*pUnit) && !pUnit->hasMoved() && GetSPLandRole(*pUnit, -1) != SP_OTHER &&
+		        pUnit->baseMoves() >= 2 && pUnit->getUnitInfo().IsPillage() && !FieldArmy::IsSiegeWeapon(*pUnit) &&
+		        std::find(viGuards.begin(), viGuards.end(), pUnit->GetID()) == viGuards.end())
+		{
+			viRaiders.push_back(pUnit->GetID());
+		}
+	}
+	if((int)viRaiders.size() < iNeeded)
+		return;
+	std::vector<ArmyTarget> vTargets;
+	FindArmyTargets(vTargets, true);
+	if(!vTargets.empty())
+		m_kArmies.ConsiderRaid(vTargets, viRaiders);
+}
+
+/// Find recruits near the target for a new army, or near home for a group joining one. Keep substitutes for the group's way check:
+/// even when we can spare just one group, one of the nearest units might not be able to reach the meeting place
+void CvMilitaryAI::FindArmyRecruits(const CvCity& kCenter, std::vector<int>& viUnits, bool bReinforcing, const CvCity* pLandingTarget)
+{
+	viUnits.clear();
+	const int iRange = bReinforcing ? SP_CITY_GUARD_RADIUS : GC.getSP_ARMY_RANGE();
+	const std::vector<int> viGuards = GetCityGuards(true);
+	std::vector<std::pair<int, int> > vRecruits;	// distance and ID
+	int iLoop;
+	for(const CvUnit* pLoopUnit = m_pPlayer->firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if(!IsFitForArmy(*pLoopUnit) || pLoopUnit->getArea() != kCenter.getArea() || std::find(viGuards.begin(), viGuards.end(), pLoopUnit->GetID()) != viGuards.end())
+		{
+			continue;
+		}
+		if(!IsReadyToMarch(*pLoopUnit))
+			continue;
+		if(pLandingTarget != NULL && (!pLoopUnit->CanEverEmbark() || pLoopUnit->hasMoved() ||
+		        FieldArmy::DistanceTo(*pLoopUnit, *pLandingTarget->plot()) > iRange))
+			continue;
+		const int iDistance = plotDistance(pLoopUnit->getX(), pLoopUnit->getY(), kCenter.getX(), kCenter.getY());
+		if(iDistance <= iRange)
+		{
+			vRecruits.push_back(std::make_pair(iDistance, pLoopUnit->GetID()));
+		}
+	}
+	std::sort(vRecruits.begin(), vRecruits.end());
+
+	if(bReinforcing)
+	{
+		// Reinforce checks the meeting of the existing army, not the home city.
+		for(size_t i = 0; i < vRecruits.size(); i++)
+			viUnits.push_back(vRecruits[i].second);
+		return;
+	}
+
+	const int iMinimum = max(1, GC.getSP_ARMY_MIN_UNITS());
+	int iSpare = GetNumSpareForArmy();
+	if(pLandingTarget != NULL)
+		iSpare = min(iSpare, iMinimum + max(1, GC.getSP_ARMY_REINFORCE_UNITS()));
+	if(iSpare < iMinimum || (int)vRecruits.size() < iMinimum)
+		return;
+
+	// Check each route before cutting to the reserve. On an expedition this is the way to the port.
+	// Keep a taker even in the shortest trial. If none of the nearest troops can occupy, substitute
+	// the first reachable taker before the cut, preserving the order of the other troops.
+	const FieldArmy::Scope kScope(m_kArmies);
+	FieldArmy::ForgetWays(m_kArmies.GetTurn());
+	bool bTaker = false;
+	for(size_t i = 0; i < vRecruits.size(); i++)
+	{
+		const CvUnit& kUnit = *m_pPlayer->getUnit(vRecruits[i].second);
+		const bool bCanTake = CanTakeCity(kUnit) && !kUnit.isOutOfAttacks();
+		// Special movement permissions can give every soldier a separate map. Bound the live batch.
+		if(i && i % 16 == 0)
+			FieldArmy::ForgetWays(m_kArmies.GetTurn());
+		if((int)viUnits.size() >= iSpare && !bCanTake)
+			continue;
+		if(FieldArmy::GetWay(kUnit, *kCenter.plot())[kUnit.plot()->GetPlotIndex()] < 0)
+			continue;
+		if(!bTaker && bCanTake && (int)viUnits.size() >= iMinimum)
+			viUnits.insert(viUnits.begin() + iMinimum - 1, kUnit.GetID());
+		else
+			viUnits.push_back(kUnit.GetID());
+		bTaker = bTaker || bCanTake;
+		if(bTaker && (int)viUnits.size() >= iSpare)
+			break;
+	}
+	FieldArmy::ForgetWays(m_kArmies.GetTurn());
+	if(!bTaker)
+		viUnits.clear();
+	else if((int)viUnits.size() > iSpare)
+		viUnits.resize(iSpare);
+}
+
+/// Count only the attack places a naval formation has to fill. A siege needs neither its admiral nor its optional ships
+static int CoastalSupportLimit(MultiunitFormationTypes eFormation)
+{
+	const CvMultiUnitFormationInfo* pFormation = GC.getMultiUnitFormationInfo(eFormation);
+	int iSlots = 0;
+	if(pFormation != NULL)
+	{
+		for(int i = 0; i < pFormation->getNumFormationSlotEntries(); i++)
+		{
+			const CvFormationSlotEntry& kSlot = pFormation->getFormationSlotEntry(i);
+			if(kSlot.m_requiredSlot && (kSlot.m_primaryUnitType == UNITAI_ATTACK_SEA || kSlot.m_primaryUnitType == UNITAI_ASSAULT_SEA))
+				iSlots++;
+		}
+	}
+	return iSlots;
+}
+
+/// Ships available for defence or for a siege. Escorts, scouts and transports have other duties
+static bool IsReadyWarship(const CvUnit& kUnit)
+{
+	if(kUnit.getDomainType() != DOMAIN_SEA || !CvCivArmies::IsFreeToJoin(kUnit) || !kUnit.IsCanAttack() ||
+	        !kUnit.canRecruitFromTacticalAI() || !IsReadyToMarch(kUnit) || kUnit.hasMoved() || kUnit.hasCargo() ||
+	        kUnit.isOutOfAttacks() || kUnit.getNumAttacksMadeThisTurn() > 0 || kUnit.GetCurrHitPoints() <= 0 ||
+	        FieldArmy::HealthOf(kUnit) < GC.getSP_ARMY_RETURN_PERCENT() ||
+	        kUnit.GetDeployFromOperationTurn() + GC.getAI_TACTICAL_MAP_TEMP_ZONE_TURNS() >= GC.getGame().getGameTurn())
+		return false;
+	const UnitAITypes eRole = kUnit.AI_getUnitAIType();
+	return eRole == UNITAI_ATTACK_SEA || eRole == UNITAI_ASSAULT_SEA || eRole == UNITAI_RESERVE_SEA;
+}
+
+/// Who could fill the next slot of a naval siege? Recount after each assignment. The national navy
+/// was priced once in UpdateDefenseState. A new or loaded player must wait for that decision.
+void CvMilitaryAI::GetNavalRecruits(std::vector<int>& viUnits) const
+{
+	viUnits.clear();
+	if(m_iNavyReserve < 0)
+		return;
+	const bool bCanSpareLand = GetNumSpareForArmy() > 0;
+	const std::vector<int> viGuards = GetCityGuards(true);
+	int iHome = 0;
+	int iLoop;
+	for(CvUnit* pUnit = m_pPlayer->firstUnit(&iLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if(IsReadyWarship(*pUnit) && IsAtHome(*pUnit))
+			iHome++;
+	}
+	for(CvUnit* pUnit = m_pPlayer->firstUnit(&iLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if(pUnit->getDomainType() == DOMAIN_SEA)
+		{
+			if(!IsReadyWarship(*pUnit) || pUnit->AI_getUnitAIType() == UNITAI_RESERVE_SEA ||
+			        iHome < m_iNavyReserve || (iHome == m_iNavyReserve && IsAtHome(*pUnit)))
+				continue;
+		}
+		else if(!bCanSpareLand || !IsFitForArmy(*pUnit) || !IsReadyToMarch(*pUnit) ||
+		        GetSPLandRole(*pUnit, -1) == SP_OTHER || !pUnit->CanEverEmbark())
+			continue;
+		if(std::find(viGuards.begin(), viGuards.end(), pUnit->GetID()) == viGuards.end())
+			viUnits.push_back(pUnit->GetID());
+	}
+	std::sort(viUnits.begin(), viUnits.end());
+}
+
+/// Verify the objective with the selected column. The old operation's score and path tell us nothing about it
+static bool HasKnownApproach(CvCivArmies& kArmies, const std::vector<int>& viUnits, const CvCity& kTarget)
+{
+	const FieldArmy::Scope kScope(kArmies);
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+	bool bCanTake = false;
+	for(size_t i = 0; i < viUnits.size(); i++)
+	{
+		const CvUnit* pUnit = FieldArmy::FindUnit(viUnits[i]);
+		if(i && i % 16 == 0)
+			FieldArmy::ForgetWays(kArmies.GetTurn());
+		if(pUnit == NULL || !IsReadyToMarch(*pUnit) || pUnit->getArea() != kTarget.getArea() ||
+		        FieldArmy::GetWay(*pUnit, *kTarget.plot())[pUnit->plot()->GetPlotIndex()] < 0)
+		{
+			bCanTake = false;
+			break;
+		}
+		if(CanTakeCity(*pUnit) && !pUnit->isOutOfAttacks() && FieldArmy::HealthOf(*pUnit) >= GC.getSP_ARMY_RETREAT_PERCENT())
+			bCanTake = true;
+	}
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+	return bCanTake;
+}
+
+/// Both coasts and a route between them must be known to a free ship
+static bool HasKnownSeaRoute(CvPlayer& kPlayer, const CvCity& kPort, const CvCity& kTarget)
+{
+	if(!KnowsCoast(kPort, kPlayer.getTeam()) || !KnowsCoast(kTarget, kPlayer.getTeam()))
+		return false;
+	std::vector<int> viRecruits;
+	kPlayer.GetMilitaryAI()->GetNavalRecruits(viRecruits);
+	CvCivArmies kArmies;	// an operation can ask outside our turn, even during a paused set of orders
+	kArmies.Init(&kPlayer);
+	const FieldArmy::Scope kScope(kArmies);
+	bool bFound = false;
+	int iLoop;
+	int iChecked = 0;
+	for(const CvUnit* pShip = kPlayer.firstUnit(&iLoop); pShip != NULL; pShip = kPlayer.nextUnit(&iLoop))
+	{
+		if(pShip->getDomainType() != DOMAIN_SEA || !std::binary_search(viRecruits.begin(), viRecruits.end(), pShip->GetID()) ||
+		        !pShip->plot()->isShallowWater() ||
+		        !KnowsCoast(kPort, kPlayer.getTeam(), pShip->getArea()) || !KnowsCoast(kTarget, kPlayer.getTeam(), pShip->getArea()))
+			continue;
+		const std::vector<int>& viWay = FieldArmy::GetWay(*pShip, *kTarget.plot());
+		if(viWay[kPort.plot()->GetPlotIndex()] >= 0 && viWay[pShip->plot()->GetPlotIndex()] >= 0)
+		{
+			bFound = true;
+			break;
+		}
+		if(++iChecked == 16)
+			break;
+	}
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+	return bFound;
+}
+
+/// The old invasion and fleet operations still sail at lower ship settings. Rank only known coasts.
+/// Skip direct land objectives for an invasion. The army has first choice of those.
+CvMilitaryTarget CvMilitaryAI::FindKnownNavalTarget(PlayerTypes eEnemy, bool bFleet, int* piScore)
+{
+	CvMilitaryTarget kTarget;
+	if(piScore != NULL)
+		*piScore = 0;
+	const TeamTypes eTeam = m_pPlayer->getTeam();
+	if(!IsArmyEnemy(eEnemy) || IsNeededAtHome() || (!bFleet && !GET_TEAM(eTeam).canEmbark()))
+		return kTarget;
+	const bool bResting = ShouldSPRegroup(eEnemy);
+	std::vector<ArmyTarget> vCandidates;
+	int iLoop;
+	for(CvCity* pCity = GET_PLAYER(eEnemy).firstCity(&iLoop); pCity != NULL; pCity = GET_PLAYER(eEnemy).nextCity(&iLoop))
+	{
+		if(!m_kArmies.KnowsCity(*pCity) || !KnowsCoast(*pCity, eTeam) || m_kArmies.FindOfTarget(*pCity) != NULL ||
+		        m_kArmies.IsRestingTarget(*pCity) || m_pPlayer->IsCityAlreadyTargeted(pCity, NO_DOMAIN, 101) ||
+		        (bResting && (!pCity->plot()->isVisible(eTeam, false) || pCity->getOriginalOwner() != m_pPlayer->GetID())))
+			continue;
+		int iPortLoop;
+		for(const CvCity* pPort = m_pPlayer->firstCity(&iPortLoop); pPort != NULL; pPort = m_pPlayer->nextCity(&iPortLoop))
+		{
+			if(!KnowsCoast(*pPort, eTeam))
+				continue;
+			ArmyTarget kPair = ArmyTarget();
+			kPair.pCity = pCity;
+			kPair.iOwner = eEnemy;
+			kPair.iCityID = pCity->GetID();
+			kPair.iHomeCityID = pPort->GetID();
+			kPair.iDistance = plotDistance(pCity->getX(), pCity->getY(), pPort->getX(), pPort->getY());
+			kPair.iWorth = GetArmyTargetWorth(*pCity, *pPort);
+			vCandidates.push_back(kPair);
+		}
+	}
+	// Keep the original search limit. Equal pairs retain their port order.
+	std::stable_sort(vCandidates.begin(), vCandidates.end());
+	for(size_t i = 0; i < vCandidates.size() && i < 25; i++)
+	{
+		const ArmyTarget& kPair = vCandidates[i];
+		CvCity* pPort = m_pPlayer->getCity(kPair.iHomeCityID);
+		if(!bFleet && pPort->getArea() == kPair.pCity->getArea())
+		{
+			// A known direct march at most twice as long takes precedence over shipping soldiers.
+			CvCivArmies kRoutes;
+			kRoutes.Init(m_pPlayer);
+			const FieldArmy::Scope kScope(kRoutes);
+			int iUnitLoop;
+			bool bDirect = false;
+			for(const CvUnit* pUnit = m_pPlayer->firstUnit(&iUnitLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iUnitLoop))
+			{
+				if(!IsFitForArmy(*pUnit) || !IsReadyToMarch(*pUnit) || pUnit->getArea() != pPort->getArea())
+					continue;
+				const int iCost = FieldArmy::GetWay(*pUnit, *kPair.pCity->plot())[pPort->plot()->GetPlotIndex()];
+				bDirect = iCost >= 0 && iCost <= 2 * FieldArmy::COST_FLAT * kPair.iDistance;
+				break;
+			}
+			FieldArmy::ForgetWays(kRoutes.GetTurn());
+			if(bDirect)
+				continue;
+		}
+		if(!HasKnownSeaRoute(*m_pPlayer, *pPort, *kPair.pCity))
+			continue;
+		kTarget.m_pMusterCity = pPort;
+		kTarget.m_pTargetCity = kPair.pCity;
+		kTarget.m_bAttackBySea = true;
+		kTarget.m_iPathLength = kPair.iDistance;
+		if(piScore != NULL)
+			*piScore = kPair.iWorth;
+		break;
+	}
+	return kTarget;
+}
+
+/// Civilizations hunting a king keep the strength test and known value of his cities. Never use the omniscient step finder
+CvMilitaryTarget CvMilitaryAI::FindKnownHunt()
+{
+	CvMilitaryTarget kBest;
+	__int64 iBest = 0;
+	int iRequired = 0;
+	bool bSea = GC.getBARBARIAN_SIEGE_BY_SEA() > 0 && GET_TEAM(m_pPlayer->getTeam()).canEmbark();
+	if(bSea)
+	{
+		const int iFilled = MilitaryAIHelpers::NumberOfFillableSlots(m_pPlayer, MUFORMATION_NAVAL_INVASION, true, &iRequired);
+		bSea = iFilled >= iRequired;
+	}
+	int iHomeLoop;
+	for(CvCity* pHome = m_pPlayer->firstCity(&iHomeLoop); pHome != NULL; pHome = m_pPlayer->nextCity(&iHomeLoop))
+	{
+		int iLandPower = 0;
+		std::vector<int> viUnits;
+		const bool bLand = GetBarbarianSiegeFormation(pHome->plot(), &iLandPower, &viUnits) != NO_MUFORMATION &&
+		        (int)viUnits.size() >= GC.getSP_ARMY_MIN_UNITS();
+		int iSeaPower = 0;
+		std::vector<int> viMarines;
+		const bool bPort = bSea && KnowsCoast(*pHome, m_pPlayer->getTeam()) &&
+		        FindBarbarianSiegeForce(MUFORMATION_NAVAL_INVASION, pHome->plot(), iSeaPower, &viMarines);
+		if(!bLand && !bPort)
+			continue;
+
+		int iCityLoop;
+		for(CvCity* pCity = GET_PLAYER(BARBARIAN_PLAYER).firstCity(&iCityLoop); pCity != NULL; pCity = GET_PLAYER(BARBARIAN_PLAYER).nextCity(&iCityLoop))
+		{
+			if(!m_kArmies.KnowsCity(*pCity) || m_kArmies.FindOfTarget(*pCity) != NULL || m_kArmies.IsRestingTarget(*pCity))
+				continue;
+			const int iDistance = plotDistance(pCity->getX(), pCity->getY(), pHome->getX(), pHome->getY());
+			if(iDistance > GC.getBARBARIAN_SIEGE_RANGE())
+				continue;
+			const int iDefense = max(1, GetBarbarianDefense(*pCity));
+			const __int64 iNeeded = (__int64)iDefense * GC.getBARBARIAN_SIEGE_STRENGTH_PERCENT();
+			const bool bDirect = bLand && (__int64)iLandPower * 100 >= iNeeded && HasKnownApproach(m_kArmies, viUnits, *pCity);
+			if(!bDirect && (!bPort || (__int64)iSeaPower * 100 < iNeeded || !HasKnownSeaRoute(*m_pPlayer, *pHome, *pCity)))
+				continue;
+			const int iPower = bDirect ? iLandPower : iSeaPower;
+			const __int64 iRatio = min((__int64)iPower * 100 / iDefense, (__int64)2 * GC.getBARBARIAN_SIEGE_STRENGTH_PERCENT());
+			const __int64 iScore = iRatio * GetBarbarianCityValue(*pCity) * (1 + pCity->getPopulation() / 3) / (1 + iDistance);
+			if(iScore > iBest)
+			{
+				iBest = iScore;
+				kBest.m_pTargetCity = pCity;
+				kBest.m_pMusterCity = pHome;
+				kBest.m_bAttackBySea = !bDirect;
+				kBest.m_iPathLength = iDistance;
+				kBest.iMusterNearbyUnitPower = iPower;
+				kBest.iTargetNearbyUnitPower = iDefense;
+			}
+		}
+	}
+	return kBest;
+}
+
+/// One known, usable place beside the city per ship. A strait may be closed to this ship even if its neighbours can pass
+static bool ClaimCoastalPlace(const CvUnit& kShip, const CvCity& kCity, std::vector<const CvPlot*>& vpPlaces)
+{
+	const int iHere = kShip.plot()->GetPlotIndex();
+	const int iCost = FieldArmy::GetWay(kShip, *kCity.plot())[iHere];
+	// Charge detours and danger against the same range as a straight sail
+	const int iLimit = FieldArmy::COST_FLAT * GC.getSP_ARMY_RANGE();
+	if(iCost < 0 || iCost > iLimit)
+		return false;
+	for(size_t i = 0; i < vpPlaces.size(); i++)
+	{
+		const CvPlot& kPlace = *vpPlaces[i];
+		if(!kPlace.isShallowWater() || kPlace.getArea() != kShip.getArea() || !FieldArmy::Owner().CanPass(kShip, kPlace) ||
+		        !FieldArmy::HasRoom(kPlace, kShip))
+			continue;
+		// The route checks the remembered terrain of its endpoint as well as every intermediate plot.
+		const int iWay = FieldArmy::GetWay(kShip, kPlace)[iHere];
+		if(iWay >= 0 && iWay < iLimit)
+		{
+			vpPlaces.erase(vpPlaces.begin() + i);
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Leave free guards at home, where they count once toward the reserve. Even a torpedo boat can escort a crossing
+static int FindReadyShips(CvPlayer& kPlayer, const CvCity& kCity, bool bEscort, std::vector<std::pair<int, int> >& vNear)
+{
+	CvMilitaryAI& kMilitary = *kPlayer.GetMilitaryAI();
+	const std::vector<int> viGuards = kMilitary.GetCityGuards(true);
+	int iAtHome = 0;
+	int iLoop;
+	for(const CvUnit* pShip = kPlayer.firstUnit(&iLoop); pShip != NULL; pShip = kPlayer.nextUnit(&iLoop))
+	{
+		if(!IsReadyWarship(*pShip))
+			continue;
+		if(kMilitary.IsAtHome(*pShip))
+			iAtHome++;
+		if(pShip->AI_getUnitAIType() == UNITAI_RESERVE_SEA || !pShip->plot()->isWater() ||
+		        (!bEscort && pShip->getUnitInfo().IsRangeAttackOnlyInDomain()) ||
+		        std::find(viGuards.begin(), viGuards.end(), pShip->GetID()) != viGuards.end())
+			continue;
+		const int iDistance = FieldArmy::DistanceTo(*pShip, *kCity.plot());
+		if(iDistance <= GC.getSP_ARMY_RANGE())
+			vNear.push_back(std::make_pair(iDistance, pShip->GetID()));
+	}
+	std::sort(vNear.begin(), vNear.end());
+	return iAtHome;
+}
+
+/// Keep the recommended navy at home. A free guard counts once toward it but never sails. Ships follow the required land troops,
+/// so every prefix the size search tries still has them. Estimate checks the shared meeting place for each such prefix
+static void AddCoastalSupport(CvPlayer& kPlayer, CvCivArmies::Target& kTarget, int iNavySize, int iMinLand)
+{
+	CvMilitaryAI& kMilitary = *kPlayer.GetMilitaryAI();
+	CvCivArmies& kArmies = *kMilitary.GetArmies();
+	const CvCity& kCity = *kTarget.pCity;
+	std::vector<const CvPlot*> vpPlaces;
+	for(int i = 0; i < NUM_DIRECTION_TYPES; i++)
+	{
+		const CvPlot* pPlot = plotDirection(kCity.getX(), kCity.getY(), (DirectionTypes)i);
+		if(pPlot != NULL && kArmies.KnowsPlot(*pPlot) && pPlot->isShallowWater() &&
+		        (!pPlot->isVisible(kPlayer.getTeam()) || !pPlot->isVisibleEnemyUnit(kPlayer.GetID())))
+			vpPlaces.push_back(pPlot);
+	}
+	if(vpPlaces.empty())
+		return;
+
+	const int iLimit = CoastalSupportLimit(MUFORMATION_NAVAL_SQUADRON);
+	if(iLimit <= 0)
+		return;
+	std::vector<std::pair<int, int> > vNear;
+	int iAtHome = FindReadyShips(kPlayer, kCity, false, vNear);
+	if(iAtHome < iNavySize || vNear.empty())
+		return;
+	const FieldArmy::Scope kScope(kArmies);
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+	int iShips = 0;
+	int iSea = -1;
+	for(size_t i = 0; i < vNear.size() && iShips < iLimit && !vpPlaces.empty(); i++)
+	{
+		const CvUnit* pShip = FieldArmy::FindUnit(vNear[i].second);
+		if(pShip == NULL || (iShips > 0 && pShip->getArea() != iSea))
+			continue;
+		const bool bHome = kMilitary.IsAtHome(*pShip);
+		if((bHome && iAtHome <= iNavySize) || !ClaimCoastalPlace(*pShip, kCity, vpPlaces))
+			continue;
+		iSea = pShip->getArea();
+		kTarget.viUnits.insert(kTarget.viUnits.begin() + iMinLand + iShips, pShip->GetID());
+		iShips++;
+		if(bHome)
+			iAtHome--;
+	}
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+}
+
+/// The escorts sail from the embarkation coast. Only a fleet needs to reach the city itself.
+/// Keep the home navy as in a coastal siege and search no more than one squadron's worth of alternatives per required place
+static void FindExpeditionShips(CvPlayer& kPlayer, const CvCity& kCoast, int iNavySize, bool bFleet, std::vector<int>& viShips)
+{
+	if(!KnowsCoast(kCoast, kPlayer.getTeam()))
+		return;
+	const int iLimit = CoastalSupportLimit(bFleet ? MUFORMATION_PURE_NAVAL_CITY_ATTACK : MUFORMATION_NAVAL_SQUADRON);
+	if(iLimit <= 0)
+		return;
+	CvMilitaryAI& kMilitary = *kPlayer.GetMilitaryAI();
+	std::vector<std::pair<int, int> > vNear;
+	int iAtHome = FindReadyShips(kPlayer, kCoast, !bFleet, vNear);
+	if(iAtHome < iNavySize || vNear.empty())
+		return;
+	CvCivArmies& kArmies = *kMilitary.GetArmies();
+	const FieldArmy::Scope kScope(kArmies);
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+	int iSea = -1;
+	int iSearches = 0;
+	// The first hull of a fleet must be able to occupy the city. Every shorter offer keeps it
+	for(int iPass = bFleet ? 0 : 1; iPass < 2; iPass++)
+	{
+		for(size_t i = 0; i < vNear.size() && (int)viShips.size() < iLimit && iSearches < iLimit * iLimit; i++)
+		{
+			const CvUnit* pShip = FieldArmy::FindUnit(vNear[i].second);
+			if(pShip == NULL || !pShip->plot()->isShallowWater() || (iSea >= 0 && pShip->getArea() != iSea) ||
+			        (iSea < 0 && !KnowsCoast(kCoast, kPlayer.getTeam(), pShip->getArea())) ||
+			        (!viShips.empty() && pShip->GetID() == viShips.front()))
+				continue;
+			if(iPass == 0 && (!pShip->IsCanAttackWithMove() || pShip->isNoCapture()))
+				continue;
+			const bool bHome = kMilitary.IsAtHome(*pShip);
+			if(bHome && iAtHome <= iNavySize)
+				continue;
+			iSearches++;
+			const int iWay = FieldArmy::GetWay(*pShip, *kCoast.plot())[pShip->plot()->GetPlotIndex()];
+			if(iWay < 0 || iWay > FieldArmy::COST_FLAT * GC.getSP_ARMY_RANGE())
+				continue;
+			iSea = pShip->getArea();
+			viShips.push_back(pShip->GetID());
+			if(bHome)
+				iAtHome--;
+			if(iPass == 0)
+				break;
+		}
+		if(viShips.empty())
+			break;
+	}
+	FieldArmy::ForgetWays(kArmies.GetTurn());
+}
+
+/// Would an army with this estimate take its city in time?
+static bool IsSoonEnough(int iTurns)
+{
+	return iTurns <= GC.getSP_ARMY_SIEGE_TURNS() && iTurns < FieldArmy::NEVER;
+}
+
+/// SPArmyChoice.csv, numbers only but for the H:
+///	turn,player,units to spare,3 x (owner,city,worth,units,estimate,product),owner,city,size,estimates asked,army
+///	turn,player,H,owner,city,units,estimate,army			a sneak attack that goes on as an army
+/// A target that is missing has the city -1, an estimate that nobody asked for is -1, and army 0 = none started
+static void LogArmyChoice(const CvPlayer& kPlayer, const char* szKind, const std::vector<int>& viNumbers)
+{
+	FILogFile* pLog = LOGFILEMGR.GetLog("SPArmyChoice.csv", FILogFile::kDontTimeStamp);
+	if(pLog == NULL)
+	{
+		return;
+	}
+	CvString strLine;
+	strLine.Format("%d,%d%s", GC.getGame().getGameTurn(), (int)kPlayer.GetID(), szKind);
+	for(size_t i = 0; i < viNumbers.size(); i++)
+	{
+		CvString strNumber;
+		strNumber.Format(",%d", viNumbers[i]);
+		strLine += strNumber;
+	}
+	pLog->Msg("%s", strLine.c_str());
+}
+
+/// A land base may have no direct way to the target. Keep the closest known departure port as an alternative
+static const CvCity* FindInvasionPort(const CvPlayer& kPlayer, const CvCity& kTarget)
+{
+	const CvCity* pBest = NULL;
+	int iBest = GC.getSP_ARMY_RANGE();
+	int iLoop;
+	for(const CvCity* pPort = kPlayer.firstCity(&iLoop); pPort != NULL; pPort = kPlayer.nextCity(&iLoop))
+	{
+		const int iDistance = plotDistance(pPort->getX(), pPort->getY(), kTarget.getX(), kTarget.getY());
+		if(iDistance > iBest || (iDistance == iBest && pBest != NULL && pPort->GetID() >= pBest->GetID()) ||
+		        pPort->getArea() == kTarget.getArea() || !KnowsCoast(*pPort, kPlayer.getTeam()))
+			continue;
+		pBest = pPort;
+		iBest = iDistance;
+	}
+	return pBest;
+}
+
+/// Only replace a previous offer when the port can supply both a column and its escorts
+int CvMilitaryAI::OfferLanding(ArmyTarget& kTarget, const CvCity& kPort, int iNavySize)
+{
+	const int iMinUnits = max(1, GC.getSP_ARMY_MIN_UNITS());
+	std::vector<int> viLand;
+	FindArmyRecruits(kPort, viLand, false, kTarget.pCity);
+	if((int)viLand.size() < iMinUnits)
+		return 0;
+	std::vector<int> viEscorts;
+	FindExpeditionShips(*m_pPlayer, kPort, iNavySize, false, viEscorts);
+	if((int)viEscorts.size() < CvCivArmy::EscortsNeeded(iMinUnits))
+		return 0;
+	if((int)viEscorts.size() < CvCivArmy::EscortsNeeded((int)viLand.size()))
+		viLand.resize(iMinUnits);
+	viLand.insert(viLand.begin() + iMinUnits, viEscorts.begin(), viEscorts.end());
+	kTarget.viUnits.swap(viLand);
+	kTarget.iHomeCityID = kPort.GetID();
+	kTarget.iWorth = GetArmyTargetWorth(*kTarget.pCity, kPort);
+	return iMinUnits + (int)viEscorts.size();
+}
+
+/// Send a field army against a city of an enemy civilization, if we know one that the troops we can spare would take soon. True = one set out.
+/// Of the three cities that are worth most, the one with the best product of worth and speed is taken, and no more units go than are needed.
+/// Up to three cities. Try the alternatives in order and shorten only the winner, on the same estimate budget
+bool CvMilitaryAI::StartWarArmy(RaidCheck& kRaid, int iNavySize)
+{
+	const int iMinUnits = max(1, GC.getSP_ARMY_MIN_UNITS());
+	const int iSpare = GetNumSpareForArmy();
+	if(m_kArmies.CountRunning() >= GC.getSP_ARMY_MAX())
+		return false;
+	const bool bNaval = UsesWarArmies() && GC.getSP_ARMY_SHIPS() >= 2;
+	if(iSpare < iMinUnits && !bNaval)
+	{
+		kRaid.bLandChecked = true;
+		return false;
+	}
+
+	const size_t uiCities = 3;
+	std::vector<ArmyTarget> vTargets;
+	FindArmyTargets(vTargets);
+	if(vTargets.size() > uiCities)
+	{
+		vTargets.erase(vTargets.begin() + uiCities, vTargets.end());
+	}
+
+	int iEstimates = 0;
+	int iBest = -1;
+	int iBestMinimum = iMinUnits;
+	for(size_t i = 0; i < vTargets.size(); i++)
+	{
+		ArmyTarget& kTarget = vTargets[i];
+		const CvCity* pHome = m_pPlayer->getCity(kTarget.iHomeCityID);
+		if(pHome == NULL)
+		{
+			kRaid.bBlocked = true;
+			continue;
+		}
+		const bool bLanding = bNaval && pHome->getArea() != kTarget.pCity->getArea();
+		int iMinimum = iMinUnits;
+		int iLand = 0;
+		if(iSpare >= iMinUnits)
+		{
+			if(bLanding)
+				iMinimum = OfferLanding(kTarget, *pHome, iNavySize);
+			else
+			{
+				FindArmyRecruits(*kTarget.pCity, kTarget.viUnits);
+				iLand = (int)kTarget.viUnits.size();
+				if(iLand >= iMinUnits && GC.getSP_ARMY_SHIPS() > 0)
+					AddCoastalSupport(*m_pPlayer, kTarget, iNavySize, iMinUnits);
+			}
+		}
+
+		bool bChecked = true;
+		if(iMinimum > 0 && (int)kTarget.viUnits.size() >= iMinimum)
+		{
+			kTarget.iTurns = m_kArmies.Estimate(kTarget.viUnits, *kTarget.pCity, NULL, &bChecked);
+			iEstimates++;
+			const int iShips = (int)kTarget.viUnits.size() - iLand;
+			if(!bLanding && iShips > 0 && bChecked && !IsSoonEnough(kTarget.iTurns))
+			{
+				// A direct siege can go on without its ships
+				kTarget.viUnits.erase(kTarget.viUnits.begin() + iMinUnits, kTarget.viUnits.begin() + iMinUnits + iShips);
+				kTarget.iTurns = m_kArmies.Estimate(kTarget.viUnits, *kTarget.pCity, NULL, &bChecked);
+				iEstimates++;
+			}
+		}
+		// A blocked land column says nothing about a fleet, even when every land slot was filled
+		if(bNaval && bChecked && (kTarget.iTurns < 0 || !IsSoonEnough(kTarget.iTurns)) &&
+		        KnowsCoast(*kTarget.pCity, m_pPlayer->getTeam()))
+		{
+			std::vector<int> viFleet;
+			FindExpeditionShips(*m_pPlayer, *kTarget.pCity, iNavySize, true, viFleet);
+			if(!viFleet.empty())
+			{
+				kTarget.viUnits.swap(viFleet);
+				// A lone melee hull may look fast on paper but lose the fight after the first counterattack
+				iMinimum = min(iMinUnits, (int)kTarget.viUnits.size());
+				kTarget.iTurns = m_kArmies.Estimate(kTarget.viUnits, *kTarget.pCity, NULL, &bChecked);
+				iEstimates++;
+			}
+		}
+		if(bNaval && !bLanding && bChecked && iSpare >= iMinUnits && (kTarget.iTurns < 0 || !IsSoonEnough(kTarget.iTurns)))
+		{
+			const CvCity* pPort = FindInvasionPort(*m_pPlayer, *kTarget.pCity);
+			if(pPort != NULL)
+			{
+				iMinimum = OfferLanding(kTarget, *pPort, iNavySize);
+				if(iMinimum > 0)
+				{
+					kTarget.iTurns = m_kArmies.Estimate(kTarget.viUnits, *kTarget.pCity, NULL, &bChecked);
+					iEstimates++;
+				}
+			}
+		}
+		if(!bChecked)
+		{
+			kRaid.bBlocked = true;	// a refused estimate cannot rule out an attack
+			break;
+		}
+		if(kTarget.iTurns < 0 || !IsSoonEnough(kTarget.iTurns))
+			continue;
+		kRaid.bBlocked = true;	// even if Start later refuses the troops
+		kTarget.iValue = kTarget.iWorth * (GC.getSP_ARMY_SIEGE_TURNS() + 1 - kTarget.iTurns);
+		if(kTarget.iValue > 0 && (iBest < 0 || kTarget.iValue > vTargets[iBest].iValue))
+		{
+			iBest = (int)i;
+			iBestMinimum = iMinimum;
+		}
+	}
+
+	kRaid.bLandChecked = true;
+	int iArmyID = 0;
+	int iSize = 0;
+	if(iBest >= 0)
+	{
+		// All of them are enough. Would the nearest ones do, so that the others stay for the next army and for our own cities?
+		const ArmyTarget& kTarget = vTargets[iBest];
+		std::vector<int> viUnits = kTarget.viUnits;
+		int iTooFew = iBestMinimum - 1;
+		for(int iTry = 0; iTry < 4 && iTooFew + 1 < (int)viUnits.size(); iTry++)
+		{
+			const int iTrySize = (iTry == 0) ? iBestMinimum : (iTooFew + (int)viUnits.size()) / 2;
+			const std::vector<int> viTry(viUnits.begin(), viUnits.begin() + iTrySize);
+			bool bChecked;
+			const int iTurns = m_kArmies.Estimate(viTry, *kTarget.pCity, NULL, &bChecked);
+			iEstimates++;
+			if(!bChecked)
+				break;
+			if(IsSoonEnough(iTurns))
+			{
+				viUnits = viTry;
+			}
+			else
+			{
+				iTooFew = iTrySize;
+			}
+		}
+		iSize = (int)viUnits.size();
+		iArmyID = m_kArmies.Start(CvCivArmy::GOAL_CITY, CvFieldArmy::STRATEGY_INVADE, *kTarget.pCity, viUnits, kTarget.iHomeCityID);
+	}
+
+	if(GC.getLogging() && GC.getAILogging())
+	{
+		std::vector<int> viNumbers(1, iSpare);
+		for(size_t i = 0; i < uiCities; i++)
+		{
+			const bool bThere = i < vTargets.size();
+			viNumbers.push_back(bThere ? vTargets[i].iOwner : -1);
+			viNumbers.push_back(bThere ? vTargets[i].iCityID : -1);
+			viNumbers.push_back(bThere ? vTargets[i].iWorth : 0);
+			viNumbers.push_back(bThere ? (int)vTargets[i].viUnits.size() : 0);
+			viNumbers.push_back(bThere ? vTargets[i].iTurns : -1);
+			viNumbers.push_back(bThere ? vTargets[i].iValue : 0);
+		}
+		viNumbers.push_back(iBest >= 0 ? vTargets[iBest].iOwner : -1);
+		viNumbers.push_back(iBest >= 0 ? vTargets[iBest].iCityID : -1);
+		viNumbers.push_back(iSize);
+		viNumbers.push_back(iEstimates);
+		viNumbers.push_back(iArmyID);
+		LogArmyChoice(*m_pPlayer, "", viNumbers);
+	}
+	return iArmyID != 0;
+}
+
+/// Could this unit join a field army if it were in no army of an operation? The other tests of CvCivArmies::IsFreeToJoin, on land
+static bool IsBoundByOperationOnly(const CvUnit& kUnit)
+{
+	return !kUnit.isDelayedDeath() && kUnit.plot() != NULL && kUnit.getDomainType() == DOMAIN_LAND && kUnit.IsCombatUnit() && !kUnit.IsImmobile()
+	       && !CvCivArmies::IsCommanded(kUnit) && kUnit.GetProvinceTask() == PROVINCE_TASK_NONE && kUnit.GetProvinceLevy() < 0
+	       && !kUnit.isCargo() && !kUnit.hasCargo() && !kUnit.IsBusy() && kUnit.GetLengthMissionQueue() == 0;
+}
+
+/// There is war now, and a sneak attack by land is still on its way: its troops go on as a field army if they would take their city soon. Else
+/// the operation goes on. Leave its roster intact until the new commander has accepted the troops
+bool CvMilitaryAI::HandOverSneakAttack(RaidCheck& kRaid)
+{
+	if(m_kArmies.CountRunning() >= GC.getSP_ARMY_MAX())
+	{
+		return false;
+	}
+	const TeamTypes eTeam = m_pPlayer->getTeam();
+	for(int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+	{
+		const PlayerTypes eEnemy = (PlayerTypes)iPlayerLoop;
+		int iOperationID;
+		if(!IsArmyEnemy(eEnemy) || !m_pPlayer->haveAIOperationOfType(AI_OPERATION_SNEAK_CITY_ATTACK, &iOperationID, eEnemy))
+		{
+			continue;
+		}
+
+		CvAIOperation* pOperation = m_pPlayer->getAIOperation(iOperationID);
+		CvPlot* pGoal = pOperation->GetTargetPlot();
+		CvCity* pCity = pGoal != NULL && m_kArmies.KnowsPlot(*pGoal) ? pGoal->getPlotCity() : NULL;
+		if(pCity == NULL || !pCity->isRevealed(eTeam, false) || pCity->getOwner() != eEnemy || m_kArmies.FindOfTarget(*pCity) != NULL ||
+		        m_pPlayer->IsCityAlreadyTargeted(pCity, NO_DOMAIN, 101, iOperationID) || m_kArmies.IsRestingTarget(*pCity) || (ShouldSPRegroup(eEnemy) &&
+		        (!pGoal->isVisible(eTeam, false) || pCity->getOriginalOwner() != m_pPlayer->GetID())))
+		{
+			return false;
+		}
+		std::vector<int> viUnits;
+		CvArmyAI* pArmy = (pOperation->GetFirstArmyID() != -1) ? m_pPlayer->getArmyAI(pOperation->GetFirstArmyID()) : NULL;
+		for(int iUnitID = (pArmy != NULL) ? pArmy->GetFirstUnitID() : ARMY_NO_UNIT; iUnitID != ARMY_NO_UNIT; iUnitID = pArmy->GetNextUnitID())
+		{
+			const CvUnit* pUnit = m_pPlayer->getUnit(iUnitID);
+			if(pUnit != NULL && pUnit->getArmyID() == pOperation->GetFirstArmyID() && IsBoundByOperationOnly(*pUnit))
+			{
+				viUnits.push_back(iUnitID);
+			}
+		}
+		if((int)viUnits.size() < max(1, GC.getSP_ARMY_MIN_UNITS()) || !HasKnownApproach(m_kArmies, viUnits, *pCity))
+		{
+			return false;
+		}
+
+		int iArmyID = 0;
+		bool bChecked;
+		const int iTurns = m_kArmies.Estimate(viUnits, *pCity, NULL, &bChecked);
+		if(!bChecked || IsSoonEnough(iTurns))
+			kRaid.bBlocked = true;
+		if(IsSoonEnough(iTurns))
+		{
+			const CvCity* pStartCity = (pOperation->GetStartCityPlot() != NULL) ? pOperation->GetStartCityPlot()->getPlotCity() : NULL;
+			const int iStartCityID = (pStartCity != NULL && pStartCity->getOwner() == m_pPlayer->GetID()) ? pStartCity->GetID() : -1;
+			// Start checks IsFreeToJoin again. Temporarily clear only the back references, without changing a
+			// formation slot or issuing an order. On refusal even a pending mission stays with its old operation.
+			const int iOldArmyID = pOperation->GetFirstArmyID();
+			for(size_t i = 0; i < viUnits.size(); i++)
+				m_pPlayer->getUnit(viUnits[i])->setArmyID(FFreeList::INVALID_INDEX);
+			iArmyID = m_kArmies.Start(CvCivArmy::GOAL_CITY, CvFieldArmy::STRATEGY_INVADE, *pCity, viUnits, iStartCityID);
+			if(iArmyID != 0)
+				pOperation->Kill(AI_ABORT_WAR_STATE_CHANGE);
+			else
+			{
+				for(size_t i = 0; i < viUnits.size(); i++)
+					m_pPlayer->getUnit(viUnits[i])->setArmyID(iOldArmyID);
+			}
+		}
+		if(GC.getLogging() && GC.getAILogging())
+		{
+			std::vector<int> viNumbers(1, (int)eEnemy);
+			viNumbers.push_back(pCity->GetID());
+			viNumbers.push_back((int)viUnits.size());
+			viNumbers.push_back(iTurns);
+			viNumbers.push_back(iArmyID);
+			LogArmyChoice(*m_pPlayer, ",H", viNumbers);
+		}
+		return iArmyID != 0;
+	}
+	return false;
+}
+
+/// Can a group join this siege before the army makes its own review? Count only its living troops, without the proposed recruits
+bool CvMilitaryAI::CanReinforceSiege(const CvCivArmy& kArmy) const
+{
+	const CvFieldArmy& kPlan = kArmy.kPlan;
+	const PlayerTypes eEnemy = kPlan.eEnemy;
+	const int iTurn = GC.getGame().getGameTurn();
+	const int iLimit = max(1, GC.getSP_ARMY_STALL_TURNS());
+	if(kArmy.eEnded != CvCivArmy::END_NONE || kPlan.eStrategy != CvFieldArmy::STRATEGY_INVADE ||
+	        (kArmy.eGoal != CvCivArmy::GOAL_CITY && kArmy.eGoal != CvCivArmy::GOAL_KING_CITY) ||
+	        kArmy.iHoldTurns >= iLimit || iTurn - kArmy.iStartTurn > GC.getSP_ARMY_MAX_TURNS())
+	{
+		return false;
+	}
+
+	if(eEnemy == BARBARIAN_PLAYER)
+	{
+		if(!PlansBarbarianSieges())
+		{
+			return false;
+		}
+	}
+	else if(eEnemy < 0 || eEnemy >= MAX_MAJOR_CIVS || m_pDiplomacyAI->GetWarGoal(eEnemy) == WAR_GOAL_PEACE)
+	{
+		return false;
+	}
+	const CvPlayer& kEnemy = GET_PLAYER(eEnemy);
+	if(!kEnemy.isAlive() || !GET_TEAM(m_pPlayer->getTeam()).isAtWar(kEnemy.getTeam()) || ShouldSPRegroup(eEnemy))
+	{
+		return false;
+	}
+	const CvCity* pTarget = kEnemy.getCity(kPlan.iCityID);
+	if(pTarget == NULL || pTarget->getOwner() != eEnemy || pTarget->plot()->GetPlotIndex() != kArmy.iTargetPlot ||
+	        !pTarget->isRevealed(m_pPlayer->getTeam(), false) || m_kArmies.IsRestingTarget(*pTarget))
+	{
+		return false;
+	}
+	// At the stall limit wait for the army's review to confirm a new gain. Shooting off the same healing is not progress
+	if(kPlan.ePhase == CvFieldArmy::PHASE_ATTACK && iTurn - kArmy.iLastGainTurn >= iLimit)
+	{
+		return false;
+	}
+
+	int iLiving = 0;
+	__int64 iStrength = 0;
+	for(size_t i = 0; i < kPlan.viUnits.size(); i++)
+	{
+		const CvUnit* pUnit = m_pPlayer->getUnit(kPlan.viUnits[i]);
+		if(pUnit != NULL && !pUnit->isDelayedDeath() && pUnit->plot() != NULL)
+		{
+			iLiving++;
+			iStrength += FieldArmy::StrengthOf(*pUnit);
+		}
+	}
+	// Only a whole group can join. Adding it to more than the original number would exceed the limit
+	return iLiving > 0 && iLiving <= kArmy.iStartUnits && iStrength * 100 >= (__int64)kArmy.iStartStrength * GC.getSP_ARMY_LOSS_PERCENT();
+}
+
+/// Serve the oldest siege first. Each group that joins changes the reserve and the list of free units for the next siege
+void CvMilitaryAI::ReinforceSieges()
+{
+	const int iGroup = max(1, GC.getSP_ARMY_REINFORCE_UNITS());
+	std::vector<int> viArmies;
+	m_kArmies.GetArmies(viArmies);
+	for(size_t i = 0; i < viArmies.size(); i++)
+	{
+		const int iArmyID = viArmies[i];
+		const CvCivArmy* pArmy = m_kArmies.Find(iArmyID);
+		if(pArmy == NULL || pArmy->iHomeCityID < 0 || !CanReinforceSiege(*pArmy))
+		{
+			continue;
+		}
+		// A fleet cannot take land replacements. A later wave must never embark on its own
+		if(pArmy->eGoal == CvCivArmy::GOAL_CITY && pArmy->kPlan.iLandMeeting < 0 && pArmy->kPlan.iSeaMeeting >= 0)
+			continue;
+		const CvCity* pHome = m_pPlayer->getCity(pArmy->iHomeCityID);
+		if(pHome == NULL)
+		{
+			continue;
+		}
+		if(GetNumSpareForArmy() < iGroup)
+		{
+			break;
+		}
+		std::vector<int> viUnits;
+		FindArmyRecruits(*pHome, viUnits, true);
+		if((int)viUnits.size() < iGroup)
+		{
+			continue;
+		}
+		if(iGroup > 1)
+		{
+			m_kArmies.Reinforce(iArmyID, viUnits, iGroup);
+		}
+		else
+		{
+			// A minimum of one takes every reachable unit offered. Try each local candidate at most once
+			for(size_t j = 0; j < viUnits.size(); j++)
+			{
+				if(m_kArmies.Reinforce(iArmyID, std::vector<int>(1, viUnits[j]), 1) > 0)
+				{
+					break;
+				}
+			}
+		}
 	}
 }
 
 /// Abort or start operations as appropriate given the current threats and war states
-void CvMilitaryAI::UpdateOperations()
+void CvMilitaryAI::UpdateOperations(int iNavySize)
 {
 	AI_PERF_FORMAT("Military-AI-perf.csv", ("UpdateOperations, Turn %03d, %s", GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription()) );
 
@@ -3316,6 +5423,9 @@ void CvMilitaryAI::UpdateOperations()
 	PlayerTypes eLoopPlayer;
 	WarStateTypes eWarState;
 	CvAIOperation* pOperation;
+	const bool bWarArmies = UsesWarArmies();
+	const bool bNavalArmies = bWarArmies && GC.getSP_ARMY_SHIPS() >= 2;
+	const bool bHomeAlarm = bWarArmies && IsNeededAtHome();
 
 	MilitaryAIStrategyTypes eStrategyBarbs = (MilitaryAIStrategyTypes) GC.getInfoTypeForString("MILITARYAISTRATEGY_ERADICATE_BARBARIANS");
 	MilitaryAIStrategyTypes eStrategyFightAWar = (MilitaryAIStrategyTypes) GC.getInfoTypeForString("MILITARYAISTRATEGY_AT_WAR");
@@ -3415,7 +5525,9 @@ void CvMilitaryAI::UpdateOperations()
 			{
 				// If we've made peace with this player, abort all operations related to him
 				// slewis - added the check for STATE_ALL_WARS_LOSING so that if the player is losing all wars, that they will cancel scheduled attacks
-				if(GET_TEAM(m_pPlayer->getTeam()).isForcePeace(GET_PLAYER(eLoopPlayer).getTeam()) || m_pPlayer->GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING)
+				const bool bArmyFront = bWarArmies && GET_TEAM(m_pPlayer->getTeam()).isAtWar(GET_PLAYER(eLoopPlayer).getTeam());
+				if(GET_TEAM(m_pPlayer->getTeam()).isForcePeace(GET_PLAYER(eLoopPlayer).getTeam()) ||
+				        (!bArmyFront && m_pPlayer->GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING))
 				{
 					pOperation = GetSneakAttackOperation(eLoopPlayer);
 					if(pOperation)
@@ -3439,7 +5551,8 @@ void CvMilitaryAI::UpdateOperations()
 					}
 				}
 
-				eWarState = m_pPlayer->GetDiplomacyAI()->GetWarState(eLoopPlayer);
+				// Do not release defenders or cancel the force we are about to assess because of an unseen army.
+				eWarState = bArmyFront ? (bHomeAlarm ? WAR_STATE_DEFENSIVE : WAR_STATE_CALM) : m_pPlayer->GetDiplomacyAI()->GetWarState(eLoopPlayer);
 				switch(eWarState)
 				{
 					// If we are dominant, shouldn't be running a defensive strategy
@@ -3532,7 +5645,7 @@ void CvMilitaryAI::UpdateOperations()
 		int iLoop;
 		for(pLoopCity = m_pPlayer->firstCity(&iLoop); pLoopCity != NULL; pLoopCity = m_pPlayer->nextCity(&iLoop))
 		{
-			if(pLoopCity->getThreatValue() == 0)
+			if(bWarArmies ? !bHomeAlarm : pLoopCity->getThreatValue() == 0)
 			{
 				if(m_pPlayer->haveAIOperationOfType(AI_OPERATION_CITY_CLOSE_DEFENSE, &iOperationID, NO_PLAYER, pLoopCity->plot()))
 				{
@@ -3543,7 +5656,7 @@ void CvMilitaryAI::UpdateOperations()
 		}
 
 		// Are we running a rapid response tactic and the overall threat level is very low?
-		if(m_iTotalThreatWeight <= GC.getAI_MILITARY_THREAT_WEIGHT_MAJOR())
+		if(bWarArmies ? !bHomeAlarm : m_iTotalThreatWeight <= GC.getAI_MILITARY_THREAT_WEIGHT_MAJOR())
 		{
 			if(m_pPlayer->haveAIOperationOfType(AI_OPERATION_RAPID_RESPONSE, &iOperationID))
 			{
@@ -3553,13 +5666,21 @@ void CvMilitaryAI::UpdateOperations()
 		}
 	}
 
+	// The replacement budget and the defense strategy are current. Existing sieges have first choice of the troops we can spare
+	if(UsesWarArmies() && m_kArmies.CountRunning() > 0 && !IsNeededAtHome())
+	{
+		ReinforceSieges();
+	}
+
+	RaidCheck kRaid;
+
 	// SEE WHAT OPERATIONS WE SHOULD ADD
 	//
 	// Sieges of barbarian cities. In a war they come after the operations against civilizations
 	//
 	if(!IsUsingStrategy(eStrategyFightAWar))
 	{
-		StartBarbarianSiege();
+		StartBarbarianSiege(kRaid);
 	}
 
 	//
@@ -3568,7 +5689,7 @@ void CvMilitaryAI::UpdateOperations()
 	// If running the eradicate barbarian strategy, the threat is low (no higher than 1 major threat), we're not at war, /*and we have enough units*/, then launch a new operation.
 	// Which one is based on whether or not we saw any barbarian camps
 	if(IsUsingStrategy(eStrategyBarbs) && !IsUsingStrategy(eStrategyFightAWar) && !IsUsingStrategy(eBuildCriticalDefenses) && !m_pPlayer->haveAIOperationOfType(AI_OPERATION_DESTROY_BARBARIAN_CAMP)
-	        && bWillingToAcceptRisk && GetBarbarianSiege() == NULL)
+	        && bWillingToAcceptRisk && GetBarbarianSiege() == NULL && !HasKingHunt(m_kArmies))
 	{
 		// We should have AI build for this
 		m_pPlayer->addAIOperation(AI_OPERATION_DESTROY_BARBARIAN_CAMP);
@@ -3643,63 +5764,42 @@ void CvMilitaryAI::UpdateOperations()
 		}
 
 		// if we're not considered to be losing all wars, then consider launching operations against other civs
-		if (m_pPlayer->GetDiplomacyAI()->GetStateAllWars() != STATE_ALL_WARS_LOSING)
+		if (bWarArmies ? !IsNeededAtHome() : m_pPlayer->GetDiplomacyAI()->GetStateAllWars() != STATE_ALL_WARS_LOSING)
 		{
+			// At level two this single shortlist also replaces the two older wartime naval searches
+			if (bWarArmies)
+			{
+				HandOverSneakAttack(kRaid);
+				StartWarArmy(kRaid, iNavySize);
+			}
+
 			static CvWeightedVector<CvMilitaryTarget, SAFE_ESTIMATE_NUM_CITIES* 10, true> weightedTargetList;
 			weightedTargetList.clear();
 
 			// make list of scores for each player
-			for (iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+			for (iPlayerLoop = 0; !bNavalArmies && iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
 			{
 				eLoopPlayer = (PlayerTypes)iPlayerLoop;
-				if (eLoopPlayer == m_pPlayer->GetID() || !m_pPlayer->GetDiplomacyAI()->IsPlayerValid(eLoopPlayer))
-				{
-					continue;
-				}
-
-				eWarState = m_pPlayer->GetDiplomacyAI()->GetWarState(eLoopPlayer);
-
-				// if we're not at war
-				if (eWarState == NO_WAR_STATE_TYPE)
-				{
-					continue;
-				}
-
-				// don't declare any operations if we are in a defensive or nearly defeated state
-				if (eWarState == WAR_STATE_DEFENSIVE || eWarState == WAR_STATE_NEARLY_DEFEATED)
-				{
-					continue;
-				}
-
-				bool bRequestAttack = false;
-
-				StrengthTypes eMilitaryStrength = m_pPlayer->GetDiplomacyAI()->GetPlayerMilitaryStrengthComparedToUs(eLoopPlayer);
 				TargetValueTypes eTargetType = NO_TARGET_VALUE;
-
-				if(eMilitaryStrength <= STRENGTH_AVERAGE || (GC.getAI_MILITARY_IGNORE_BAD_ODDS() == 1))
-				{
-					eTargetType = m_pPlayer->GetDiplomacyAI()->GetPlayerTargetValue(eLoopPlayer);
-					if(eTargetType > TARGET_VALUE_IMPOSSIBLE)
-					{
-						bRequestAttack = true;
-					}
-				}
-
-				if (!bRequestAttack)
+				if (bWarArmies ? !IsArmyEnemy(eLoopPlayer) : !IsAttackWanted(*m_pPlayer, eLoopPlayer, eTargetType))
 				{
 					continue;
 				}
 
 				CvMilitaryTarget target;
 				int iScore;
-				target = FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, eLoopPlayer, &iScore);
+				target = bWarArmies ? FindKnownNavalTarget(eLoopPlayer, false, &iScore) : FindBestAttackTarget(AI_OPERATION_BASIC_CITY_ATTACK, eLoopPlayer, &iScore);
 				if(target.m_pTargetCity)
 				{
+					if(bWarArmies && !target.m_bAttackBySea)
+					{
+						continue;
+					}
 					int iNumUnitsWillingBuild = 1;
 					if(target.m_bAttackBySea)
 					{
 						iFilledSlots = MilitaryAIHelpers::NumberOfFillableSlots(m_pPlayer, MUFORMATION_NAVAL_INVASION, true, &iNumRequiredSlots, &iLandReservesUsed);
-						if((iNumRequiredSlots - iFilledSlots) > iNumUnitsWillingBuild || iLandReservesUsed > GetLandReservesAvailable())
+						if((iNumRequiredSlots - iFilledSlots) > iNumUnitsWillingBuild || iLandReservesUsed > LandAvailableForInvasion(eLoopPlayer))
 						{
 							continue;
 						}
@@ -3719,7 +5819,7 @@ void CvMilitaryAI::UpdateOperations()
 				}
 
 				// add logic in here for current war state
-				int iAdjustedByTargetValueScore = iScore * eTargetType;
+				int iAdjustedByTargetValueScore = bWarArmies ? iScore : iScore * eTargetType;
 				weightedTargetList.push_back(target, iAdjustedByTargetValueScore);
 			}
 
@@ -3853,21 +5953,15 @@ void CvMilitaryAI::UpdateOperations()
 			}*/
 		}
 	
-		// naval attack
-		for(iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
+		// The field choice above already considered fleets, even if all of its estimates failed
+		const bool bCanSail = !bNavalArmies && (!bWarArmies || !IsNeededAtHome());
+		for(iPlayerLoop = 0; bCanSail && iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
 		{
 			eLoopPlayer = (PlayerTypes) iPlayerLoop;
-			// Is this a player we have relations with?
-			if(eLoopPlayer != m_pPlayer->GetID() && m_pPlayer->GetDiplomacyAI()->IsPlayerValid(eLoopPlayer))
+			if(bWarArmies ? IsArmyEnemy(eLoopPlayer) :
+			        (eLoopPlayer != m_pPlayer->GetID() && m_pPlayer->GetDiplomacyAI()->IsPlayerValid(eLoopPlayer) &&
+			         m_pPlayer->GetDiplomacyAI()->GetWarState(eLoopPlayer) != NO_WAR_STATE_TYPE))
 			{
-				eWarState = m_pPlayer->GetDiplomacyAI()->GetWarState(eLoopPlayer);
-
-				// if we're not at war
-				if (eWarState == NO_WAR_STATE_TYPE)
-				{
-					continue;
-				}
-
 				// Naval operations as part of a war effort, but only one at a time
 				bool bHasOperationUnderway = m_pPlayer->haveAIOperationOfType(AI_OPERATION_PURE_NAVAL_CITY_ATTACK, &iOperationID, NO_PLAYER);
 				if (!bHasOperationUnderway)
@@ -3877,9 +5971,20 @@ void CvMilitaryAI::UpdateOperations()
 			}
 		}
 
-		StartBarbarianSiege();
+		StartBarbarianSiege(kRaid);
 	}
 
+	StartNavalPatrols(eStrategyBarbs, eStrategyFightAWar);
+	if(kRaid.bLandChecked && !kRaid.bBlocked && UsesWarArmies() && GC.getSP_ARMY_RAIDS() > 0 && !IsNeededAtHome())
+	{
+		FindRaid();
+	}
+}
+
+/// Support operations keep their first choice of units and may finish early without skipping the raid decision
+void CvMilitaryAI::StartNavalPatrols(MilitaryAIStrategyTypes eStrategyBarbs, MilitaryAIStrategyTypes eStrategyFightAWar)
+{
+	int iOperationID, iFilledSlots, iNumRequiredSlots;
 	//
 	// Naval operations (vs. opportunity targets)
 	//
@@ -4199,7 +6304,7 @@ UnitHandle CvMilitaryAI::FindBestUnitToScrap(bool bLand, bool bDeficitForcedDisb
 			}
 
 			// Is it in an army?
-			if(pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX)
+			if(pLoopUnit->getArmyID() != FFreeList::INVALID_INDEX || CvCivArmies::IsCommanded(*pLoopUnit))
 			{
 				continue;
 			}
@@ -4762,7 +6867,7 @@ void CvMilitaryAI::LogStrategy(MilitaryAIStrategyTypes eStrategy, bool bValue)
 }
 
 /// Log some military status info each turn
-void CvMilitaryAI::LogMilitaryStatus()
+void CvMilitaryAI::LogMilitaryStatus(const SPMilitaryPlan& plan)
 {
 	if(GC.getLogging() && GC.getAILogging())
 	{
@@ -4801,6 +6906,39 @@ void CvMilitaryAI::LogMilitaryStatus()
 		int iNavalSize = MilitaryAIHelpers::ComputeRecommendedNavySize(m_pPlayer);
 		strTemp.Format("%d, %d, %d, %d, %d, %d, %d, ", m_iNumLandUnits, m_iNumLandUnitsInArmies, m_iRecommendedMilitarySize, m_iMandatoryReserveSize, m_iNumNavalUnits, m_iNumNavalUnitsInArmies, iNavalSize);
 		strOutBuf += strTemp;
+
+		// One machine-readable row per major AI turn. Keep the existing mixed log intact.
+		// Strength is the snapshot used to make decisions, before purchases and disbands.
+		if(SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman())
+		{
+			FILogFile* pDecisions = LOGFILEMGR.GetLog("MilitaryDecisions.csv", FILogFile::kDontTimeStamp);
+			static bool bHeaderWritten = false;
+			if(!bHeaderWritten)
+			{
+				pDecisions->Msg("turn,player,cities,wars,threat,land,committed,melee,mobile,ranged,aa,reserve,target,land_state,navy,naval_target,naval_state,air,army,strategies,phase,raw_target,fronts,nearby_threat,threatened_cities,opponent_bonus,heavy_losses,falling_back,visible_ranged,visible_mobile,production,net_income,gold,manpower,troop_limit,free_troops,total_troops");
+				bHeaderWritten = true;
+			}
+
+			CvString strategies;
+			for(int i = 0; i < m_pAIStrategies->GetNumMilitaryAIStrategies(); ++i)
+			{
+				if(m_pabUsingStrategy[i])
+				{
+					if(!strategies.empty())
+						strategies += "|";
+					strategies += m_pAIStrategies->GetEntry(i)->GetType();
+				}
+			}
+			pDecisions->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+				GC.getGame().getGameTurn(), m_pPlayer->GetID(), m_pPlayer->getNumCities(), GetNumberCivsAtWarWith(),
+				m_iTotalThreatWeight, m_iNumLandUnits, m_iNumLandUnitsInArmies, m_iNumMeleeLandUnits,
+				m_iNumMobileLandUnits, m_iNumRangedLandUnits, m_iNumAntiAirUnits, m_iMandatoryReserveSize,
+				m_iRecommendedMilitarySize, m_eLandDefenseState, m_iNumNavalUnits, iNavalSize,
+				m_eNavalDefenseState, m_iNumAirUnits, m_eArmyTypeBeingBuilt, strategies.c_str(), plan.Name(), plan.rawTarget,
+				plan.fronts, plan.nearbyThreat, plan.threatenedCities, plan.opponentBonus, (int)plan.heavyLosses, (int)plan.fallingBack,
+				plan.visibleRanged, plan.visibleMobile, plan.production, plan.income, plan.gold, plan.manpower,
+				(int)plan.limitedTroops, plan.freeTroops, plan.totalTroops);
+		}
 
 		// Most threatened city
 		pCity = GetMostThreatenedCity();

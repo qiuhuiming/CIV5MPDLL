@@ -295,6 +295,7 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 
 	Method(GetAIAutoPlay);
 	Method(GetBarbarianKings);
+	Method(GetBarbarianNextUnit);
 	Method(GetBarbarianUnitWeights);
 	Method(SetAIAutoPlay);
 
@@ -1438,6 +1439,8 @@ int CvLuaGame::lGetAIAutoPlay(lua_State* L)
 // table Game.GetBarbarianKings()
 // The kings whom nobody has beaten yet, and what their tribes are doing. Strategy: 0 = they gather, 1 = they raid, 2 = they invade.
 // Phase: 0 = they march, 1 = they attack. TrainingBoost by pillaging: 1 = the unit in training has had it, 2 = saved for the next one
+// Lines is the army of a king in BarbarianKing_ArmyLines: Percent = as in the table, Share = with those of the lines that count for this one at
+// the moment (0 = none of its own), Units = of the tribe, with those in training, Unit = the last one that barbarians know or -1, Sea = ships
 int CvLuaGame::lGetBarbarianKings(lua_State* L)
 {
 	const std::vector<CvBarbarianTribes::Tribe>& vTribes = CvBarbarianTribes::GetTribes();
@@ -1454,7 +1457,7 @@ int CvLuaGame::lGetBarbarianKings(lua_State* L)
 			std::make_pair("PhaseTurn", kCampaign.iPhaseTurn), std::make_pair("CommitUntil", kCampaign.iCommitUntil), std::make_pair("NextTurn", kCampaign.iNextTurn),
 			std::make_pair("TrainingBoost", (int)kTribe.eTrainingBoost),
 		};
-		lua_createtable(L, 0, 16);
+		lua_createtable(L, 0, 17);
 		for(size_t j = 0; j < sizeof(akNumbers) / sizeof(akNumbers[0]); j++)
 		{
 			lua_pushinteger(L, akNumbers[j].second);
@@ -1472,14 +1475,46 @@ int CvLuaGame::lGetBarbarianKings(lua_State* L)
 			}
 			lua_setfield(L, -2, akLists[j].first);
 		}
+		const std::vector<CvBarbarianTribes::ArmyLineStatus> vArmy = CvBarbarianTribes::GetArmy(kTribe);
+		lua_createtable(L, (int)vArmy.size(), 0);
+		for(size_t j = 0; j < vArmy.size(); j++)
+		{
+			const CvBarbarianTribes::ArmyLineStatus& kLine = vArmy[j];
+			lua_createtable(L, 0, 6);
+			lua_pushstring(L, kLine.pkLine->strType.c_str());
+			lua_setfield(L, -2, "Line");
+			lua_pushinteger(L, kLine.pkLine->iPercent);
+			lua_setfield(L, -2, "Percent");
+			lua_pushinteger(L, kLine.iShare);
+			lua_setfield(L, -2, "Share");
+			lua_pushinteger(L, kLine.iUnits);
+			lua_setfield(L, -2, "Units");
+			lua_pushinteger(L, kLine.eUnit);
+			lua_setfield(L, -2, "Unit");
+			lua_pushboolean(L, kLine.pkLine->bSea);
+			lua_setfield(L, -2, "Sea");
+			lua_rawseti(L, -2, (int)j + 1);
+		}
+		lua_setfield(L, -2, "Lines");
 		lua_rawseti(L, -2, (int)i + 1);
 	}
 	return 1;
 }
 //------------------------------------------------------------------------------
+// int Game.GetBarbarianNextUnit(int iCityID)
+// The unit type that this barbarian city would order now, if its king has an army of his own (BarbarianKing_ArmyLines). What it is training
+// already counts. -1 = nobody: he has all his units, or the barbarians do not own the city, or the dice decide (GetBarbarianUnitWeights)
+int CvLuaGame::lGetBarbarianNextUnit(lua_State* L)
+{
+	const CvCity* pCity = GET_PLAYER(BARBARIAN_PLAYER).getCity(luaL_checkint(L, 1));
+	lua_pushinteger(L, (pCity != NULL) ? CvBarbarianTribes::GetNextUnit(*pCity) : NO_UNIT);
+	return 1;
+}
+//------------------------------------------------------------------------------
 // table Game.GetBarbarianUnitWeights(int iCityID)
 // What this barbarian city may train next: {Unit = unit type, Weight = weight, Sea = true for ships}. The city first decides between
-// ships and land units, and then the chance of each one is its weight divided by the sum of its kind. Empty if the barbarians do not own it
+// ships and land units, and then the chance of each one is its weight divided by the sum of its kind. Empty if the barbarians do not own it.
+// If its king has an army of his own, only the unit that comes next (GetBarbarianNextUnit), even if he has all his units
 int CvLuaGame::lGetBarbarianUnitWeights(lua_State* L)
 {
 	const CvCity* pCity = GET_PLAYER(BARBARIAN_PLAYER).getCity(luaL_checkint(L, 1));

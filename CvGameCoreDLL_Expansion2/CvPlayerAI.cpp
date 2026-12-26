@@ -276,9 +276,17 @@ void CvPlayerAI::AI_unitUpdate()
 		{
 			CvBarbarianTribeAI::DoTurn();
 		}
+		// A civilization's field armies act before its other units, as a king's tribe does. Only a player with an army or troops going home waits below:
+		// for everybody else the tactical AI and the homeland AI run as they always did, also with the switch on
+		const bool bArmies = !isBarbarian() && CvCivArmies::IsActive(*this) && GetMilitaryAI()->GetArmies()->HasWork();
+		if(bArmies)
+		{
+			CvTurnProfile::Scope _turnProfileFieldArmies("units.field_armies", GC.getGame().getGameTurn(), GetID());
+			GetMilitaryAI()->GetArmies()->DoTurn();
+		}
 
-		// While a tribe is still fighting, the other barbarians wait for the next update
-		if(!isBarbarian() || !hasBusyUnitOrCity())
+		// While a tribe or a field army is still fighting, the others wait for the next update
+		if(!(isBarbarian() || bArmies) || !hasBusyUnitOrCity())
 		{
 			// Update tactical AI
 			{
@@ -296,7 +304,7 @@ void CvPlayerAI::AI_unitUpdate()
 		}
 
 		// Skip homeland AI processing if a barbarian
-		if(m_eID != BARBARIAN_PLAYER)
+		if(m_eID != BARBARIAN_PLAYER && (!bArmies || !hasBusyUnitOrCity()))
 		{
 			// Now its the homeland AI's turn.
 			{
@@ -978,7 +986,7 @@ void CvPlayerAI::ProcessGreatPersonGiftToMinors()
 	int iLoop;
 	for (CvUnit* pLoopUnit = firstUnit(&iLoop); pLoopUnit != NULL; pLoopUnit = nextUnit(&iLoop))
 	{
-		if (!pLoopUnit->IsDead() && pLoopUnit->IsGreatPerson())
+		if (!pLoopUnit->IsDead() && pLoopUnit->IsGreatPerson() && !CvCivArmies::IsCommanded(*pLoopUnit))
 			aGreatPeople.push_back(pLoopUnit->GetID());
 	}
 

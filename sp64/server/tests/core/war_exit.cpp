@@ -1,0 +1,154 @@
+#include "../../../../CvGameCoreDLL_Expansion2/SPWarExit.h"
+#include <cassert>
+
+int main()
+{
+	using SPWarExit::Seek;
+	assert(!Seek(5, 4, 5, false, false, false));
+	assert(!Seek(30, 1, 30, false, false, false));
+	assert(!Seek(30, 4, 30, true, true, true));
+	assert(!Seek(30, 4, 0, false, false, false));
+	assert(!Seek(6, 4, 2, false, false, false));
+	assert(Seek(6, 4, 3, false, false, false));
+	assert(!Seek(6, 3, 3, false, false, false));
+	assert(Seek(6, 3, 4, false, false, false));
+	assert(!Seek(6, 2, 5, false, false, false));
+	assert(Seek(6, 2, 6, false, false, false));
+	assert(!Seek(12, 2, 8, false, true, false));
+	assert(!Seek(12, 2, 8, false, false, true));
+	assert(!Seek(12, 2, 11, false, true, true));
+	assert(Seek(12, 2, 12, false, true, true));
+	using SPWarExit::DropClaims;
+	using SPWarExit::BothAccept;
+	assert(!DropClaims(9, 20, 4, false));
+	assert(!DropClaims(13, 10, 3, true));
+	assert(!DropClaims(30, 1, 4, false));
+	assert(!DropClaims(14, 4, 1, true));
+	assert(DropClaims(14, 5, 0, true));
+	assert(DropClaims(17, 2, 2, true));
+	assert(DropClaims(10, 3, 0, false));
+	assert(DropClaims(24, 2, 1, true));
+	assert(!DropClaims(24, 2, 0, true));
+	assert(BothAccept(false, false, true, true));
+	assert(BothAccept(true, true, false, false));
+	assert(!BothAccept(true, false, false, true));
+	assert(!BothAccept(true, true, true, false));
+	assert(BothAccept(true, true, true, true));
+
+	SPWarExit::Campaign c = { 12, 6, 9, 2, 4, -1, false, true, false, false, false };
+	assert(c.Reassess());
+	c.turns = 11;
+	assert(!c.Reassess());
+	c.turns = 12;
+	c.stalled = 3;
+	assert(!c.Reassess());
+	c.attacking = false;
+	assert(c.Reassess());
+	c.gainAge = 7;
+	assert(!c.Reassess());
+	c.gainAge = 8;
+	assert(c.Reassess());
+	c.inflicted = 13;
+	assert(!c.Reassess());
+	c.inflicted = 8;
+	c.nearlyWon = true;
+	c.turns = 18;
+	c.pressure = 3;
+	c.stalled = 6;
+	assert(!c.Reassess());
+	c.gainAge = 12;
+	assert(c.Reassess());
+	c.lastCity = true;
+	assert(!c.Reassess());
+	c.lastCity = false;
+	c.stalled = 5;
+	assert(!c.Reassess());
+	c.stalled = 6;
+	c.inflicted = 9;
+	assert(!c.Reassess());
+	c.nearlyWon = false;
+	c.turns = 20;
+	c.pressure = c.stalled = 0;
+	assert(!c.Reassess());
+	c.damaged = true;
+	assert(c.Reassess());
+	c.losses = 2;
+	c.inflicted = 4;
+	assert(!c.Reassess());
+	assert(c.SettleClaims(6));
+	assert(!c.SettleClaims(5));
+	c.inflicted = 5;
+	assert(!c.SettleClaims(10));
+	c.inflicted = 4;
+	c.gainAge = 9;
+	assert(!c.SettleClaims(10));
+	c.gainAge = -1;
+	c.nearlyWon = true;
+	assert(!c.SettleClaims(10));
+	assert(!SPWarExit::SeekPeace(SPWarExit::KeepGoal));
+	assert(!SPWarExit::SeekPeace(SPWarExit::PressOn));
+	assert(SPWarExit::SeekPeace(SPWarExit::BudgetExit));
+	assert(SPWarExit::SeekPeace(SPWarExit::CostExit));
+	assert(SPWarExit::SeekPeace(SPWarExit::Expired));
+
+	// Strong, replaceable armies still have to make progress.
+	SPWarExit::Campaign a = { 19, 3, 4, 0, 0, -1, false, true, false, false, false };
+	assert(a.Review(false) == SPWarExit::KeepGoal);
+	a.turns = 20;
+	assert(a.Review(false) == SPWarExit::Expired);
+	a.advancing = true;
+	assert(a.Review(false) == SPWarExit::PressOn);
+	assert(a.Review(true) == SPWarExit::PressOn);
+	assert(!a.SettleClaims(10));
+	a.advancing = false;
+	a.gainAge = 11;
+	assert(a.Review(false) == SPWarExit::KeepGoal);
+	a.gainAge = 12;
+	a.inflicted = 6;
+	assert(a.Review(false) == SPWarExit::PressOn);
+	a.inflicted = 5;
+	assert(a.Review(false) == SPWarExit::Expired);
+	a.losses = 7;
+	a.inflicted = 10;
+	assert(!a.Efficient());
+	a.inflicted = 11;
+	assert(a.Efficient());
+
+	// An active siege can outrank the old budget rule, but cannot
+	// justify a collapse. A catastrophic exchange still warrants peace.
+	a.advancing = true;
+	a.pressure = 4;
+	a.stalled = 8;
+	a.inflicted = 4;
+	assert(a.Review(true) == SPWarExit::PressOn);
+	a.inflicted = 3;
+	assert(a.Review(true) == SPWarExit::BudgetExit);
+	assert(a.Review(false) == SPWarExit::CostExit);
+
+	// Give near victories and the last city longer, even in a lull.
+	a.nearlyWon = true;
+	a.advancing = false;
+	a.pressure = a.stalled = a.losses = a.inflicted = 0;
+	a.gainAge = -1;
+	a.turns = 39;
+	assert(a.Review(false) == SPWarExit::KeepGoal);
+	a.turns = 40;
+	assert(a.Review(false) == SPWarExit::Expired);
+	a.nearlyWon = false;
+	a.lastCity = true;
+	a.turns = 32;
+	a.gainAge = 17;
+	a.damaged = true;
+	assert(a.Review(false) == SPWarExit::KeepGoal);
+	a.gainAge = 18;
+	assert(a.Review(false) == SPWarExit::Expired);
+	a.lastCity = false;
+	a.damaged = false;
+	a.turns = 27;
+	assert(a.Review(false) == SPWarExit::KeepGoal);
+	assert(!a.SettleClaims(5));
+	assert(a.SettleClaims(6));
+	a.turns = 28;
+	assert(a.Review(false) == SPWarExit::Expired);
+	return 0;
+}
