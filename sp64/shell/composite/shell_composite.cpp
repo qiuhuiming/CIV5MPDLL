@@ -4467,20 +4467,23 @@ static void CommitHooks(const char* where)
 // after the detours that still run while a list is recorded (OMSetRenderTargets, the clears, FinishCommandList,
 // ExecuteCommandList). A function d3d11 put there that is not a known trampoline takes a free variant (kVar).
 static volatile LONG g_rearmWrites, g_rearmNewVar, g_rearmRefused;
-static void RearmSlot(int id, void** slot)
+// The detour variant now in the slot when this call wrote it, else -1 (armed already, switched off, not d3d11.dll's code).
+static int RearmSlot(int id, void** slot)
 {
-	if (!g_swOn[kHookSw[id]]) return;
+	if (!g_swOn[kHookSw[id]]) return -1;
 	void* now = nullptr;
 	__try { now = *slot; }
-	__except (EXCEPTION_EXECUTE_HANDLER) { return; }
-	if (!now) return;
-	for (int v = 0; v < kVar; ++v) if (now == kDetours[id][v]) return;   // armed (the common case: two compares)
+	__except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+	if (!now) return -1;
+	for (int v = 0; v < kVar; ++v) if (now == kDetours[id][v]) return -1;   // armed (the common case: two compares)
 	int var = -1;
 	for (int v = 0; v < kVar; ++v) if (g_tr[id][v] == now) { var = v; break; }
 	if (var < 0)
 	{
+		static void* volatile s_foreign[H_COUNT];   // another program's hook: its module is looked up once, not every frame
+		if (s_foreign[id] == now) return -1;
 		char mod[64]; HMODULE m = nullptr;
-		if (!ModuleOf(now, mod, sizeof(mod), &m) || _stricmp(mod, "d3d11.dll")) { InterlockedIncrement(&g_rearmRefused); return; }
+		if (!ModuleOf(now, mod, sizeof(mod), &m) || _stricmp(mod, "d3d11.dll")) { s_foreign[id] = now; InterlockedIncrement(&g_rearmRefused); return -1; }
 		EnterCriticalSection(&g_hookLock);
 		for (int v = 0; v < kVar && var < 0; ++v) if (g_tr[id][v] == now) var = v;
 		if (var < 0)
@@ -4499,7 +4502,7 @@ static void RearmSlot(int id, void** slot)
 			}
 		}
 		LeaveCriticalSection(&g_hookLock);
-		if (var < 0) { InterlockedIncrement(&g_rearmRefused); return; }
+		if (var < 0) { InterlockedIncrement(&g_rearmRefused); return -1; }
 	}
 	bool ok = false;
 	__try { ok = InterlockedCompareExchangePointer((PVOID volatile*)slot, kDetours[id][var], now) == now; }
@@ -4507,6 +4510,7 @@ static void RearmSlot(int id, void** slot)
 	if (ok && InterlockedIncrement(&g_rearmWrites) == 1)
 		Log("hook route slot: d3d11 rewrote a context's %s slot %p (now %p); re-armed: such slots are re-pointed at the detours while "
 		    "the context records (the count is on the overlay check's line)", kHookNames[id], slot, now);
+	return ok ? var : -1;
 }
 
 static void RearmClears(ID3D11DeviceContext* c)
@@ -4521,6 +4525,91 @@ static void RearmClears(ID3D11DeviceContext* c)
 	RearmSlot(H_CLEAR_DSV, &vt[VT_Context_ClearDepthStencilView]);
 }
 
+// d3d11 can also put its own functions back into the entries that "stay" (2026-12-26, seen live once in 100 minutes: within
+// 2 s OMSetRenderTargets, FinishCommandList, ExecuteCommandList, VSSetShader, PSSetShader, Map and Unmap of the immediate
+// context all held the functions of its creation again). RearmClears runs only from the detours of those same entries, so
+// nothing was left to re-arm anything: no list was seen, no world inserted (a grey map), and after a load the field
+// copy's gate, which counts scene clears, never opened (NO_FIELD) - for the rest of the process. The Present detour does
+// not hang on a context's table (dxgi's slot and the target's own copy), so every Present of the target looks at these
+// entries of each context hooked before, and of the immediate one at the two clears as well.
+// Only a function in d3d11.dll is ever replaced (RearmSlot): another program's hook over ours stays, and calls ours next;
+// nothing here waits or repeats, so there is no fight. A dead context is told by its object's first word (it points to
+// the table right behind it), and nothing is ever written but over d3d11.dll's own function.
+struct TableEntry { int id; UINT vt; };
+static const TableEntry kStayingEntries[] = {
+	{ H_EXEC, VT_Context_ExecuteCommandList }, { H_OMSET, VT_Context_OMSetRenderTargets }, { H_FINISH, VT_Context_FinishCommandList },
+	{ H_VSSET, VT_Context_VSSetShader }, { H_PSSET, VT_Context_PSSetShader }, { H_MAP, VT_Context_Map }, { H_UNMAP, VT_Context_Unmap } };
+static void* volatile g_slotCtx[64];          // contexts hooked in their own table (interface pointers, no reference held)
+static volatile LONG g_nSlotCtx;
+static volatile LONG g_tableEvents, g_tableEntries;   // Presents that found entries put back, and the entries, so far
+static const LONG kTableLogLines = 20;
+
+static bool TableInObject(ID3D11DeviceContext* c)
+{
+	__try { return *(void**)c == (void*)((char*)c + sizeof(void*)); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static void NoteSlotContext(ID3D11DeviceContext* c)   // discovery on the game's live objects
+{
+	if (!g_slotRoute || !t_liveDisc || !TableInObject(c)) return;
+	EnterCriticalSection(&g_hookLock);
+	LONG i = 0;
+	while (i < g_nSlotCtx && g_slotCtx[i] != c) ++i;
+	if (i == g_nSlotCtx)
+	{
+		for (i = 0; i < g_nSlotCtx && TableInObject((ID3D11DeviceContext*)g_slotCtx[i]); ++i) {}   // a dead one's place
+		if (i < (LONG)_countof(g_slotCtx))
+		{
+			g_slotCtx[i] = c;
+			if (i == g_nSlotCtx) InterlockedIncrement(&g_nSlotCtx);
+		}
+		else Log("hook route slot: more than %d contexts: %p is not watched for d3d11 putting its functions back", (int)_countof(g_slotCtx), c);
+	}
+	LeaveCriticalSection(&g_hookLock);
+}
+
+// d3d11 may have chosen another implementation: the target's record follows, for the 2 s check and the kill switches.
+static void RetargetSlot(int id, void** slot, int var)
+{
+	EnterCriticalSection(&g_hookLock);
+	for (int i = 0; i < g_nTg; ++i)
+		if (g_tg[i].slot == slot && g_tg[i].id == id) { g_tg[i].var = var; g_tg[i].addr = g_tr[id][var]; break; }
+	LeaveCriticalSection(&g_hookLock);
+}
+
+// After each Present of the target (render thread). Armed, as it is but for such an event: a few loads per context.
+static void RearmTables(ID3D11DeviceContext* immediate)
+{
+	if (!g_slotRoute) return;
+	const LONG n = g_nSlotCtx;
+	for (LONG k = 0; k < n; ++k)
+	{
+		ID3D11DeviceContext* c = (ID3D11DeviceContext*)g_slotCtx[k];
+		if (!TableInObject(c)) continue;
+		void** vt = (void**)((char*)c + sizeof(void*));
+		char names[320] = "";
+		int back = 0;
+		for (const TableEntry& e : kStayingEntries)
+		{
+			const int var = RearmSlot(e.id, &vt[e.vt]);
+			if (var < 0) continue;
+			RetargetSlot(e.id, &vt[e.vt], var);
+			if (back++) strcat_s(names, ", ");
+			const char* m = strstr(kHookNames[e.id], "::");
+			strcat_s(names, m ? m + 2 : kHookNames[e.id]);
+		}
+		if (c == immediate) RearmClears(c);
+		if (!back) continue;
+		InterlockedExchangeAdd(&g_tableEntries, back);
+		const LONG ev = InterlockedIncrement(&g_tableEvents);
+		if (ev <= kTableLogLines)
+			Log("hook route slot: d3d11 put its own functions back into the table of %s context %p: %s; %d re-armed at this Present "
+			    "(event %ld%s)", c == immediate ? "the immediate" : "deferred", c, names, back, ev,
+			    ev == kTableLogLines ? "; further ones only as the 2 s count" : "");
+	}
+}
+
 // Apply the kill switches (and mode=off) to every hook: one MH_ApplyQueued, i.e. one thread freeze per change (inline);
 // a pointer store per change (slot route).
 static void ApplySwitches(const Config& c)
@@ -4529,6 +4618,7 @@ static void ApplySwitches(const Config& c)
 	EnterCriticalSection(&g_hookLock);
 	bool on[SW_COUNT];
 	for (int s = 0; s < SW_COUNT; ++s) on[s] = c.mode != MODE_OFF && c.hookSw[s];
+	for (int s = 0; s < SW_COUNT; ++s) if (!on[s]) g_swOn[s] = false;   // first: no re-arming (RearmSlot) of a slot given back below
 	int changes = 0, inl = 0;
 	for (int i = 0; i < g_nTg; ++i)
 	{
@@ -4834,6 +4924,10 @@ static void OverlayTick(DWORD ms)
 			Log("hook route slot: clear slots re-armed %ld times so far (+%ld), %ld new variants, %ld refused (not d3d11.dll code or no free variant)",
 			    w, w - lastW, nv, rf);
 		lastW = w; lastN = nv; lastR = rf;
+		static LONG lastE = 0;
+		const LONG e = g_tableEvents;
+		if (e != lastE) Log("hook route slot: d3d11 put functions back into whole tables %ld times so far (+%ld), %ld entries re-armed", e, e - lastE, g_tableEntries);
+		lastE = e;
 	}
 	// ticket 0895: the target's vtable copy (the lead that a rewrite of dxgi's first bytes cannot take)
 	void* vtNow = nullptr;
@@ -4852,8 +4946,10 @@ static void OverlayTick(DWORD ms)
 			if (!reachesSlot && !t.lost)
 			{
 				t.lost = true;
-				Log("LOUD: overlay: hook %s var %d: its vtable slot %p no longer points at this DLL's detour (now %p, %s); another "
-				    "program rewrote it", kHookNames[t.id], t.var, t.slot, now, VpOverlays::ModuleAt(now).c_str());
+				const std::string in = VpOverlays::ModuleAt(now);
+				Log("LOUD: overlay: hook %s var %d: its vtable slot %p no longer points at this DLL's detour (now %p, %s); %s",
+				    kHookNames[t.id], t.var, t.slot, now, in.c_str(),
+				    !_strnicmp(in.c_str(), "d3d11.dll", 9) ? "d3d11 itself put its own function back" : "another program rewrote it");
 			}
 			else if (reachesSlot && t.lost)
 			{
@@ -4967,6 +5063,7 @@ static void OverlayTick(DWORD ms)
 // ---- discovery: implementation addresses read from the vtables of real objects ----
 static void DiscoverContext(ID3D11DeviceContext* c)
 {
+	NoteSlotContext(c);
 	void** vt = *(void***)c;
 	HookSlot(H_CLEAR_RTV, &vt[VT_Context_ClearRenderTargetView]);
 	HookSlot(H_CLEAR_DSV, &vt[VT_Context_ClearDepthStencilView]);
@@ -6074,6 +6171,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	t_inPresent = 1;
 	SafeOnPresent(sc);
 	HRESULT hr = tr(sc, sync, flags);
+	if (sc == g_target) RearmTables(g_ctx);
 	if (LsRows() && sc == g_target) g_lsPrevRet = Qpc();
 	t_inPresent = 0;
 	return hr;
@@ -6086,6 +6184,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
 	HRESULT hr = tr(sc, sync, flags, pp);
+	if ((IDXGISwapChain*)sc == g_target) RearmTables(g_ctx);
 	if (LsRows() && (IDXGISwapChain*)sc == g_target) g_lsPrevRet = Qpc();
 	t_inPresent = 0;
 	return hr;

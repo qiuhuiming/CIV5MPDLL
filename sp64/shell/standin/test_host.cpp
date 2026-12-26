@@ -63,6 +63,14 @@
 //   --occluded-sleep MS        sleep after an occluded Present (default 16; 0 on a hidden desktop, where every
 //                              Present reports DXGI_STATUS_OCCLUDED, to run at full rate)
 // Issue 3007 (a fake EXE camera for shell_composite.dll's camera read; see FakeExeInit):
+//   --table-wipe S             (slot route) at S seconds the entries of the immediate context's own method table that the
+//                              composite pointed at its detours get d3d11's functions back, as d3d11 did in the game on
+//                              2026-12-26 (the ground went grey)
+//   --table-wipe-frames N      ... before each of N frames in a row (default 1)
+//   --table-wipe-deferred 1    ... and those of the --game lists' deferred contexts
+//   --table-hook S             at S seconds this program hooks OMSetRenderTargets and ExecuteCommandList of the immediate
+//                              context over whatever is there (another program's hook); at exit the log says whether they
+//                              still hold it and how often it ran
 //   --fake-exe                 lay out a fake CivilizationV_DX11.exe image (patterns, camera globals, GVS, Tiny-map grid
 //                              constants) and pass its base to the DLL in SP64SHELL_EXE_BASE
 //   --fake-cam-x X --fake-cam-y Y   camera target in world units (default 0, 0)
@@ -184,6 +192,10 @@ struct Opts
 	wchar_t fakeHooker[MAX_PATH] = L"";   // ticket 0877: --fake-hooker PATH (shell\tests\fake_hooker.cpp, built as RTSSHooks.dll)
 	double fakeHookerRetake = 0;          // --fake-hooker-retake S
 	double fakeHookerRestore = 0;         // --fake-hooker-restore S
+	double tableWipe = 0;                 // --table-wipe S
+	int tableWipeFrames = 1;              // --table-wipe-frames N
+	int tableWipeDeferred = 0;            // --table-wipe-deferred 1
+	double tableHook = 0;                 // --table-hook S
 	char label[64] = "run";
 	wchar_t summary[MAX_PATH] = L"";
 	wchar_t logPath[MAX_PATH] = L"";
@@ -984,6 +996,10 @@ static int ParseArgs()
 		else if (!wcscmp(a, L"--fake-hooker")) wcsncpy_s(O.fakeHooker, v, _TRUNCATE);   // ticket 0877
 		else if (!wcscmp(a, L"--fake-hooker-retake")) O.fakeHookerRetake = _wtof(v);
 		else if (!wcscmp(a, L"--fake-hooker-restore")) O.fakeHookerRestore = _wtof(v);
+		else if (!wcscmp(a, L"--table-wipe")) O.tableWipe = _wtof(v);
+		else if (!wcscmp(a, L"--table-wipe-frames")) O.tableWipeFrames = std::max(1, _wtoi(v));
+		else if (!wcscmp(a, L"--table-wipe-deferred")) O.tableWipeDeferred = _wtoi(v);
+		else if (!wcscmp(a, L"--table-hook")) O.tableHook = _wtof(v);
 		else if (!wcscmp(a, L"--size")) swscanf_s(v, L"%ux%u", &O.w, &O.h);
 		else if (!wcscmp(a, L"--pos")) swscanf_s(v, L"%d,%d", &O.x, &O.y);
 		else if (!wcscmp(a, L"--bb")) swscanf_s(v, L"%ux%u", &O.bbW, &O.bbH);
@@ -1203,6 +1219,71 @@ static void ReleaseExtraChains()
 	g_extra.clear();
 }
 
+// ---- the contexts' own method tables (--table-wipe, --table-hook) ----------------------------------------------------
+// d3d11 keeps a context's method table inside the context object, right behind the interface pointer. The functions it put
+// there itself are noted before the composite loads. Indices: the public ID3D11DeviceContext layout.
+static const int kTableEntries[] = { 9, 11, 14, 15, 33, 50, 53, 58, 114 };   // PSSetShader, VSSetShader, Map, Unmap,
+	// OMSetRenderTargets, ClearRenderTargetView, ClearDepthStencilView, ExecuteCommandList, FinishCommandList
+struct TableNote { ID3D11DeviceContext* c; void* fn[_countof(kTableEntries)]; };
+static std::vector<TableNote> g_tables;   // [0] the immediate context's
+static void** TableOf(ID3D11DeviceContext* c) { return *(void***)c; }
+
+static bool TablesNote()
+{
+	std::vector<ID3D11DeviceContext*> cs(1, g_ctx);
+	if (O.game) for (GameList& l : g_gl) cs.push_back(l.def);
+	for (ID3D11DeviceContext* c : cs)
+	{
+		if ((char*)TableOf(c) != (char*)c + sizeof(void*)) { Log("table: context %p has a shared method table (not in the object): nothing to wipe", c); return false; }
+		TableNote t; t.c = c;
+		for (int i = 0; i < (int)_countof(kTableEntries); ++i) t.fn[i] = TableOf(c)[kTableEntries[i]];
+		g_tables.push_back(t);
+	}
+	return true;
+}
+
+typedef void(STDMETHODCALLTYPE* PFN_OMSetRT_Host)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+typedef void(STDMETHODCALLTYPE* PFN_ExecCL_Host)(ID3D11DeviceContext*, ID3D11CommandList*, BOOL);
+static PFN_OMSetRT_Host g_omNext;
+static PFN_ExecCL_Host g_exNext;
+static volatile LONG g_omCalls, g_exCalls;
+static void STDMETHODCALLTYPE HostOMSet(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r, ID3D11DepthStencilView* d) { InterlockedIncrement(&g_omCalls); g_omNext(c, n, r, d); }
+static void STDMETHODCALLTYPE HostExec(ID3D11DeviceContext* c, ID3D11CommandList* l, BOOL b) { InterlockedIncrement(&g_exCalls); g_exNext(c, l, b); }
+
+// Each frame, before anything of it is drawn (nothing records on a deferred context then).
+static void TablesFrame(double el)
+{
+	static int wiped;
+	static bool hooked;
+	if (O.tableWipe > 0 && el >= O.tableWipe && wiped < O.tableWipeFrames && !g_tables.empty())
+	{
+		int n = 0;
+		const size_t k = O.tableWipeDeferred ? g_tables.size() : 1;
+		for (size_t j = 0; j < k; ++j)
+			for (int i = 0; i < (int)_countof(kTableEntries); ++i)
+			{
+				void** e = &TableOf(g_tables[j].c)[kTableEntries[i]];
+				if (*e != g_tables[j].fn[i]) { *e = g_tables[j].fn[i]; ++n; }
+			}
+		if (++wiped == 1 || wiped == O.tableWipeFrames) Log("table: wipe %d of %d at %.2f s: %d entries of %zu contexts have d3d11's functions again", wiped, O.tableWipeFrames, el, n, k);
+	}
+	if (O.tableHook > 0 && el >= O.tableHook && !hooked)
+	{
+		hooked = true;
+		g_omNext = (PFN_OMSetRT_Host)TableOf(g_ctx)[33]; g_exNext = (PFN_ExecCL_Host)TableOf(g_ctx)[58];
+		TableOf(g_ctx)[33] = (void*)&HostOMSet; TableOf(g_ctx)[58] = (void*)&HostExec;
+		Log("table: this program hooked OMSetRenderTargets and ExecuteCommandList at %.2f s", el);
+	}
+}
+
+static void TablesEnd()
+{
+	if (O.tableHook > 0)
+		Log("table: at exit OMSetRenderTargets %s (%ld calls), ExecuteCommandList %s (%ld calls)",
+			TableOf(g_ctx)[33] == (void*)&HostOMSet ? "still hooked by this program" : "taken away", g_omCalls,
+			TableOf(g_ctx)[58] == (void*)&HostExec ? "still hooked by this program" : "taken away", g_exCalls);
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 {
 	if (ParseArgs()) return 2;
@@ -1253,6 +1334,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	if (!g_vs || !g_ps || !g_cb || !g_bs || !g_rs || !g_dss) { Log("resource creation failed"); return 1; }
 	if (O.deferred && FAILED(g_dev->CreateDeferredContext(0, &g_def))) { Log("CreateDeferredContext failed"); return 1; }
 	if (O.game) { if (!GameInit()) return 1; GameStartWorkers(); }
+	if ((O.tableWipe > 0 || O.tableHook > 0) && (O.load != 1 || !TablesNote())) { Log("table: --table-wipe and --table-hook need --load after and contexts with their own table"); return 3; }
 	bool recreated = false, extraMade = false;
 	LogMemory("start");
 
@@ -1274,6 +1356,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 		double el = QpcToMs(now - start) / 1000.0;
 		if (O.seconds > 0 && el > O.seconds) break;
 		if (O.load == 1 && frame == O.loadFrames) LoadCompositeDll("after device creation (frame N)");
+		TablesFrame(el);       // --table-wipe, --table-hook (nothing otherwise)
 		FakeHookerFrame(el);   // ticket 0877: --fake-hooker-retake / --fake-hooker-restore (nothing otherwise)
 
 		if (O.scenario)
@@ -1409,6 +1492,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 			fclose(f);
 		}
 	}
+	TablesEnd();
 	if (FO.on) FakeExeStop();
 	if (g_uvThread) { g_uvQuit = true; SetEvent(g_uvGo); WaitForSingleObject(g_uvThread, 2000); CloseHandle(g_uvThread); CloseHandle(g_uvGo); CloseHandle(g_uvDone); }
 	BOOL fs = FALSE; if (g_sc) { g_sc->GetFullscreenState(&fs, nullptr); if (fs) g_sc->SetFullscreenState(FALSE, nullptr); }

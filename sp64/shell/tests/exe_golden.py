@@ -24,13 +24,15 @@ if str(REPO) not in sys.path:
 import gen_table  # noqa: E402
 import pe32  # noqa: E402
 import table  # noqa: E402
-from tools.harness import exe_build  # noqa: E402
 
 BUILDS = ("4390913", "26577625")
 ANCHOR = BUILDS[0]
 
 
 def golden(build: str) -> Path:
+    # Stand-in tests import BUILDS without the optional golden-install harness.
+    from tools.harness import exe_build
+
     exe = exe_build.golden_install(build) / exe_build.EXE_NAME
     assert exe.is_file(), ("the golden copy of build %s is missing: %s (exe_build.golden_install, C5_GOLDEN_INSTALL_%s)"
                            % (build, exe, build))
