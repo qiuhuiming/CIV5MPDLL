@@ -1459,6 +1459,11 @@ public:
 	void ChangeEthnicConflictUnrestModifier(int iChange);
 #endif
 #ifdef MOD_GLOBAL_CITY_SCALES
+	// Labor Power (CvLaborPower): laborers that belong to the city, and the highest size level that gave one
+	int GetLaborPower() const { return m_iLaborPower; }
+	void ChangeLaborPower(int iChange) { m_iLaborPower = std::max(0, m_iLaborPower + iChange); }
+	int GetLaborPowerLevel() const { return m_iLaborPowerLevel; }
+	void SetLaborPowerLevel(int iLevel) { m_iLaborPowerLevel = iLevel; }
 	CityScaleTypes GetScale() const { return m_eCityScale; }
 	CvCityScaleEntry* GetScaleInfo() const { return GC.getCityScaleInfo(m_eCityScale); }
 	void SetScale(CityScaleTypes eScale);
@@ -1991,6 +1996,8 @@ protected:
 
 	// Sparse records by attacking player, independent of occupation resistance.
 	FAutoVariable<std::vector<int>, CvCity> m_aiSieges;
+	FAutoVariable<int, CvCity> m_iLaborPower;
+	FAutoVariable<int, CvCity> m_iLaborPowerLevel;
 	int GetSiegeTurns() const;
 	void DoSiegeTurn();
 	void UpdateResistanceBanner();

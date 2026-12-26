@@ -8,6 +8,7 @@
 #include "CvGameCoreDLLPCH.h"
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
+#include "CvLaborPower.h"
 #include "CvBuilderTaskingAI.h"
 #include "CvPlayer.h"
 #include "CvTraitClasses.h"
@@ -611,8 +612,8 @@ void CvBuilderTaskingAI::UpdateRoutePlots(void)
 		}
 	}
 
-	// If there's no builder, bail!
-	if(!pBuilder)
+	// If there's no builder, bail! Labor Power builds the roads of the AI without one
+	if(!pBuilder && (m_pPlayer->isHuman() || !CvLaborPower::IsEnabled()))
 	{
 		return;
 	}

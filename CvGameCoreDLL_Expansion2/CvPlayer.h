@@ -73,6 +73,7 @@ class CvProvinceChronicle;
 class CvMinorCivAI;
 class CvDealAI;
 class CvBuilderTaskingAI;
+class CvLaborPower;
 class CvDangerPlots;
 class CvCityConnections;
 class CvNotifications;
@@ -2939,6 +2940,8 @@ public:
 	CvMinorCivAI* GetMinorCivAI() const;
 	CvDealAI* GetDealAI() const;
 	CvBuilderTaskingAI* GetBuilderTaskingAI() const;
+	CvLaborPower* GetLaborPower() const;
+	void UpdateLaborPowerSync();
 	CvCityConnections* GetCityConnections() const;
 	CvPlayerEspionage* GetEspionage() const;
 	CvEspionageAI* GetEspionageAI() const;
@@ -4249,6 +4252,7 @@ protected:
 
 	// Builder Tasking AI
 	CvBuilderTaskingAI* m_pBuilderTaskingAI;
+	CvLaborPower* m_pLaborPower;
 
 	// City Connections
 	CvCityConnections* m_pCityConnections;
@@ -4430,6 +4434,8 @@ protected:
 	FAutoVariable<CvString, CvPlayer> m_strPlayerRelicState;
 	// Serialized per-player event state (including per-city event state); appended to the sync archive.
 	FAutoVariable<CvString, CvPlayer> m_strPlayerEventState;
+	// Derived from the LP save stream. No extra fields in the player save.
+	FAutoVariable<int, CvPlayer> m_iLaborPowerHash;
 };
 
 extern bool CancelActivePlayerEndTurn();

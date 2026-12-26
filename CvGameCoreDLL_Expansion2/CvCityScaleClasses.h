@@ -35,6 +35,7 @@ protected:
     bool m_bNeedGrowthBuilding = false;
     bool m_bCanImmigrantIn = true;
     bool m_bCanImmigrantOut =  true;
+    int m_iLaborPowerCap = 0;
 
 public:
     inline int GetMinPopulation() const { return m_iMinPopulation; }
@@ -45,6 +46,7 @@ public:
     inline bool NeedGrowthBuilding() { return m_bNeedGrowthBuilding; }
     inline bool CanImmigrantIn() { return m_bCanImmigrantIn; }
     inline bool CanImmigrantOut() { return m_bCanImmigrantOut; }
+    inline int GetLaborPowerCap() const { return m_iLaborPowerCap; }
 };
 
 class CvCityScaleXMLEntries

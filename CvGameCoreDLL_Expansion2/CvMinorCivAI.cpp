@@ -7,6 +7,7 @@
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
 #include "CvCityStateUAClasses.h"
+#include "CvLaborPower.h"
 #include "CvMinorCivAI.h"
 #include "CvTraitEffects.h"
 #include "CvPlayerChronicle.h"
@@ -13307,6 +13308,15 @@ bool CvMinorCivAI::CanMajorBullyUnit(PlayerTypes ePlayer, int iSpecifiedBullyMet
 	}
 #endif				
 	
+	// Laborers in place of workers: the city-state improves a tile for the bully
+	if(CvLaborPower::IsEnabled())
+	{
+		BuildTypes eBuild = NO_BUILD;
+		const CvCity* pCapital = GetPlayer()->getCapitalCity();
+		if(pCapital == NULL || GET_PLAYER(ePlayer).GetLaborPower()->GetRewardPlot(pCapital->plot(), eBuild) == NULL)
+			return false;
+	}
+
 	return (iSpecifiedBullyMetric >= 0);
 }
 
@@ -13337,7 +13347,7 @@ CvString CvMinorCivAI::GetMajorBullyUnitDetails(PlayerTypes ePlayer)
 	sFear << iScore;
 
 	Localization::String sResult = Localization::Lookup("TXT_KEY_POP_CSTATE_BULLY_UNIT_TT");
-	sResult << sFear.toUTF8() << sFactors << pUnitInfo->GetDescriptionKey();
+	sResult << sFear.toUTF8() << sFactors << (CvLaborPower::IsEnabled() ? "TXT_KEY_LABOR_POWER_BULLY_REWARD" : pUnitInfo->GetDescriptionKey());
 
 	return sResult.toUTF8();
 }
@@ -13412,6 +13422,20 @@ void CvMinorCivAI::DoMajorBullyUnit(PlayerTypes eBully, UnitTypes eUnitType)
 
 		int iX = pCapital->getX();
 		int iY = pCapital->getY();
+
+		if(CvLaborPower::IsWorker(eUnitType))
+		{
+			CvPlot* pReward = GET_PLAYER(eBully).GetLaborPower()->FinishRewardPlot(pCapital->plot());
+			DoBulliedByMajorReaction(eBully, GetBullyInfluenceLoss(eBully, GC.getMINOR_FRIENDSHIP_DROP_BULLY_WORKER_SUCCESS()));
+#if defined(MOD_EVENTS_MINORS_INTERACTION)
+			if (MOD_EVENTS_MINORS_INTERACTION && pReward != NULL) {
+				GAMEEVENTINVOKE_HOOK(GAMEEVENT_PlayerBullied, eBully, GetPlayer()->GetID(), -1, eUnitType, pReward->getX(), pReward->getY());
+			}
+#endif
+			GET_PLAYER(eBully).GetDiplomacyAI()->LogMinorCivBullyUnit(GetPlayer()->GetID(), iOldFriendshipTimes100, GetEffectiveFriendshipWithMajorTimes100(eBully), eUnitType, bSuccess, iBullyMetric);
+			GC.GetEngineUserInterface()->setDirty(GameData_DIRTY_BIT, true);
+			return;
+		}
 
 		CvUnit* pNewUnit = GET_PLAYER(eBully).initUnit(eUnitType, iX, iY);
 		if (pNewUnit->jumpToNearestValidPlot())

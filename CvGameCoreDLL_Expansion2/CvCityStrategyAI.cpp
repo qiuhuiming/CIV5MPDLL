@@ -9,6 +9,7 @@
 #include "CvBarbarianTribes.h"
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
+#include "CvLaborPower.h"
 #include "CvInternalGameCoreUtils.h"
 #include "CvDiplomacyAIEnums.h"
 #include "CvDiplomacyAI.h"
@@ -1240,6 +1241,8 @@ void CvCityStrategyAI::ChooseProduction(bool bUseAsyncRandom, BuildingTypes eIgn
 					iTempWeight = GetUnitProductionAI()->GetTempWeightRevised((UnitTypes)iUnitLoop, iTempWeight);
 				}
 #endif
+				if(CvLaborPower::IsWorker((UnitTypes)iUnitLoop) && !kPlayer.GetLaborPower()->WantsTraining(m_pCity, false))
+					iTempWeight = 0;
 
 
 				if(iTempWeight > 0)
@@ -2385,6 +2388,9 @@ bool CityStrategyAIHelpers::IsTestCityStrategy_Landlocked(CvCity* pCity)
 /// "Need Tile Improvers" City Strategy: Do we REALLY need to train some Workers?
 bool CityStrategyAIHelpers::IsTestCityStrategy_NeedTileImprovers(AICityStrategyTypes eStrategy, CvCity* pCity)
 {
+	if(CvLaborPower::IsEnabled())
+		return GET_PLAYER(pCity->getOwner()).GetLaborPower()->WantsTraining(pCity, true);
+
 	// If we don't have any Workers by turn 30 we really need to get moving
 	int iDesperateTurn = /*30*/ GC.getAI_CITYSTRATEGY_NEED_TILE_IMPROVERS_DESPERATE_TURN();
 	iDesperateTurn *= GC.getGame().getGameSpeedInfo().getTrainPercent();
@@ -2539,6 +2545,9 @@ bool CityStrategyAIHelpers::IsTestCityStrategy_NeedTileImprovers(AICityStrategyT
 /// "Want Tile Improvers" City Strategy: Looks at how many Builders are available empire-wide.  This is not a Player Strategy because it's only worried about training new Builders in Cities, and not Techs, Policies, etc.
 bool CityStrategyAIHelpers::IsTestCityStrategy_WantTileImprovers(AICityStrategyTypes eStrategy, CvCity* pCity)
 {
+	if(CvLaborPower::IsEnabled())
+		return GET_PLAYER(pCity->getOwner()).GetLaborPower()->WantsTraining(pCity, false);
+
 	CvPlayer& kPlayer = GET_PLAYER(pCity->getOwner());
 	// If we're losing at war, return false
 	if(GET_PLAYER(pCity->getOwner()).GetDiplomacyAI()->GetStateAllWars() == STATE_ALL_WARS_LOSING)
@@ -2714,6 +2723,9 @@ bool CityStrategyAIHelpers::IsTestCityStrategy_WantTileImprovers(AICityStrategyT
 /// "Enough Tile Improvers" City Strategy: This is not a Player Strategy because we only want to prevent the training of new Builders, not nullify new Techs or Policies, which could still be very useful
 bool CityStrategyAIHelpers::IsTestCityStrategy_EnoughTileImprovers(AICityStrategyTypes eStrategy, CvCity* pCity)
 {
+	if(CvLaborPower::IsEnabled())
+		return !GET_PLAYER(pCity->getOwner()).GetLaborPower()->WantsTraining(pCity, false);
+
 	CvPlayer& kPlayer = GET_PLAYER(pCity->getOwner());
 	int iLastTurnWorkerDisbanded = kPlayer.GetEconomicAI()->GetLastTurnWorkerDisbanded();
 	if(iLastTurnWorkerDisbanded >= 0 && GC.getGame().getGameTurn() - iLastTurnWorkerDisbanded <= 10)

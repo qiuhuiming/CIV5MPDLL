@@ -68,6 +68,35 @@ void deleteInfoArray(std::vector<T*>& array)
 //////////////////////////////////////////////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////////////////////////
 
+namespace
+{
+// The game core and the EXE's drawing thread (ICvGameContext1::GetDefineSTRING, without the game core lock) look up
+// Defines at the same time, and both use the one prepared statement m_kGlobalDefinesLookup. This lock keeps one lookup
+// whole, from Bind to Reset. Nothing else is locked inside it. It is not the game core lock, because drawing would then
+// wait for whole AI turns
+class DefinesLookupLock
+{
+public:
+	DefinesLookupLock() { InitializeCriticalSection(&m_kSection); }
+	~DefinesLookupLock() { DeleteCriticalSection(&m_kSection); }
+	void Enter() { EnterCriticalSection(&m_kSection); }
+	void Leave() { LeaveCriticalSection(&m_kSection); }
+private:
+	CRITICAL_SECTION m_kSection;
+};
+DefinesLookupLock s_kDefinesLookupLock;		// before gGlobals, so that it lives longer
+
+class DefinesLookupGuard
+{
+public:
+	DefinesLookupGuard() { s_kDefinesLookupLock.Enter(); }
+	~DefinesLookupGuard() { s_kDefinesLookupLock.Leave(); }
+private:
+	DefinesLookupGuard(const DefinesLookupGuard&);
+	DefinesLookupGuard& operator=(const DefinesLookupGuard&);
+};
+}
+
 CvGlobals gGlobals;
 
 //
@@ -2080,6 +2109,21 @@ CvGlobals::CvGlobals() :
 	GD_INT_INIT(BARBARIAN_SIEGE_EMPIRE_PERCENT, 100),
 	GD_INT_INIT(BARBARIAN_SIEGE_THREAT_RANGE, 8),
 	GD_INT_INIT(BARBARIAN_SIEGE_THREAT_PERCENT, 150),
+	GD_INT_INIT(LABOR_POWER_TRAVEL_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_ROAD_STEP_TILES, 0),
+	GD_INT_INIT(LABOR_POWER_LOST_WITH_CITY_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_TRANSFER_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_TRAINING_COST, 0),
+	GD_INT_INIT(LABOR_POWER_WAIT_OUTSIDE_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_MAX_ON_ONE_TILE, 0),
+	GD_INT_INIT(LABOR_POWER_LOST_ON_SITE_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_ON_NEUTRAL_TILE, 0),
+	GD_INT_INIT(LABOR_POWER_ON_ENEMY_REPAIR, 0),
+	GD_INT_INIT(LABOR_POWER_ON_ENEMY_ROAD, 0),
+	GD_INT_INIT(LABOR_POWER_PER_UNIT_IN_ENEMY_LAND, 0),
+	GD_INT_INIT(LABOR_POWER_MAX_DISTANCE_OUTSIDE, 0),
+	GD_INT_INIT(LABOR_POWER_NEW_CITY_TURNS, 0),
+	GD_INT_INIT(LABOR_POWER_AI_BONUS_SHARE, 0),
 #endif
 	GD_INT_INIT(MAX_CITY_ATTACK_RANGE, 2),
 #if defined(MOD_UI_CITY_EXPANSION)
@@ -2882,7 +2926,10 @@ void CvGlobals::uninit()
 
 	SAFE_DELETE(m_asyncRand);
 
-	m_kGlobalDefinesLookup.Release();
+	{
+		DefinesLookupGuard kGuard;
+		m_kGlobalDefinesLookup.Release();
+	}
 
 	if(gDLL)
 		gDLL->UninitGlobals();	// free globals allocated outside the dll
@@ -7324,6 +7371,23 @@ void CvGlobals::cacheGlobals()
 	GD_INT_CACHE(BARBARIAN_SIEGE_THREAT_RANGE);
 	GD_INT_CACHE(BARBARIAN_SIEGE_THREAT_PERCENT);
 
+	// Labor Power. It runs during every turn, so it must not look these up in the database
+	m_iLABOR_POWER_TRAVEL_TURNS = getDefineINT("LABOR_POWER_TRAVEL_TURNS", false);
+	m_iLABOR_POWER_ROAD_STEP_TILES = getDefineINT("LABOR_POWER_ROAD_STEP_TILES", false);
+	m_iLABOR_POWER_LOST_WITH_CITY_TURNS = getDefineINT("LABOR_POWER_LOST_WITH_CITY_TURNS", false);
+	m_iLABOR_POWER_TRANSFER_TURNS = getDefineINT("LABOR_POWER_TRANSFER_TURNS", false);
+	m_iLABOR_POWER_TRAINING_COST = getDefineINT("LABOR_POWER_TRAINING_COST", false);
+	m_iLABOR_POWER_WAIT_OUTSIDE_TURNS = getDefineINT("LABOR_POWER_WAIT_OUTSIDE_TURNS", false);
+	m_iLABOR_POWER_MAX_ON_ONE_TILE = getDefineINT("LABOR_POWER_MAX_ON_ONE_TILE", false);
+	m_iLABOR_POWER_LOST_ON_SITE_TURNS = getDefineINT("LABOR_POWER_LOST_ON_SITE_TURNS", false);
+	m_iLABOR_POWER_ON_NEUTRAL_TILE = getDefineINT("LABOR_POWER_ON_NEUTRAL_TILE", false);
+	m_iLABOR_POWER_ON_ENEMY_REPAIR = getDefineINT("LABOR_POWER_ON_ENEMY_REPAIR", false);
+	m_iLABOR_POWER_ON_ENEMY_ROAD = getDefineINT("LABOR_POWER_ON_ENEMY_ROAD", false);
+	m_iLABOR_POWER_PER_UNIT_IN_ENEMY_LAND = getDefineINT("LABOR_POWER_PER_UNIT_IN_ENEMY_LAND", false);
+	m_iLABOR_POWER_MAX_DISTANCE_OUTSIDE = getDefineINT("LABOR_POWER_MAX_DISTANCE_OUTSIDE", false);
+	m_iLABOR_POWER_NEW_CITY_TURNS = getDefineINT("LABOR_POWER_NEW_CITY_TURNS", false);
+	m_iLABOR_POWER_AI_BONUS_SHARE = getDefineINT("LABOR_POWER_AI_BONUS_SHARE", false);
+
 	// Great person rows are loaded after this and the previous generation may still be in the
 	// tables, so only drop them here; they rebuild lazily from the freshly loaded rows on the
 	// first query (see CvGreatPersonInfo.cpp).
@@ -7355,16 +7419,19 @@ CvString CvGlobals::getDefineSTRING(const char* szName, bool bReportErrors)
 bool CvGlobals::getDefineValue(const char* szName, int& iValue, bool bReportErrors)
 {
 	bool bSuccess = false;
-	if(m_kGlobalDefinesLookup.Bind(1, szName))
 	{
-		if(m_kGlobalDefinesLookup.Step())
+		DefinesLookupGuard kGuard;
+		if(m_kGlobalDefinesLookup.Bind(1, szName))
 		{
-			iValue = m_kGlobalDefinesLookup.GetInt(0);
-			bSuccess = true;
+			if(m_kGlobalDefinesLookup.Step())
+			{
+				iValue = m_kGlobalDefinesLookup.GetInt(0);
+				bSuccess = true;
+			}
 		}
-	}
 
-	m_kGlobalDefinesLookup.Reset();
+		m_kGlobalDefinesLookup.Reset();
+	}
 
 	if(bReportErrors)
 	{
@@ -7377,16 +7444,19 @@ bool CvGlobals::getDefineValue(const char* szName, int& iValue, bool bReportErro
 bool CvGlobals::getDefineValue(const char* szName, float& fValue, bool bReportErrors)
 {
 	bool bSuccess = false;
-	if(m_kGlobalDefinesLookup.Bind(1, szName))
 	{
-		if(m_kGlobalDefinesLookup.Step())
+		DefinesLookupGuard kGuard;
+		if(m_kGlobalDefinesLookup.Bind(1, szName))
 		{
-			fValue = m_kGlobalDefinesLookup.GetFloat(0);
-			bSuccess = true;
+			if(m_kGlobalDefinesLookup.Step())
+			{
+				fValue = m_kGlobalDefinesLookup.GetFloat(0);
+				bSuccess = true;
+			}
 		}
-	}
 
-	m_kGlobalDefinesLookup.Reset();
+		m_kGlobalDefinesLookup.Reset();
+	}
 
 	if(bReportErrors)
 	{
@@ -7399,16 +7469,19 @@ bool CvGlobals::getDefineValue(const char* szName, float& fValue, bool bReportEr
 bool CvGlobals::getDefineValue(const char* szName, CvString& strValue, bool bReportErrors)
 {
 	bool bSuccess = false;
-	if(m_kGlobalDefinesLookup.Bind(1, szName))
 	{
-		if(m_kGlobalDefinesLookup.Step())
+		DefinesLookupGuard kGuard;
+		if(m_kGlobalDefinesLookup.Bind(1, szName))
 		{
-			strValue = m_kGlobalDefinesLookup.GetText(0);
-			bSuccess = true;
+			if(m_kGlobalDefinesLookup.Step())
+			{
+				strValue = m_kGlobalDefinesLookup.GetText(0);
+				bSuccess = true;
+			}
 		}
-	}
 
-	m_kGlobalDefinesLookup.Reset();
+		m_kGlobalDefinesLookup.Reset();
+	}
 
 	if(bReportErrors)
 	{
@@ -7618,7 +7691,10 @@ void CvGlobals::SetGameDatabase(Database::Connection* pGameDatabase)
 	if(m_pGameDatabase != pGameDatabase)
 	{
 		if(m_pGameDatabase)
+		{
+			DefinesLookupGuard kGuard;
 			m_kGlobalDefinesLookup.Release();
+		}
 
 		m_pGameDatabase = pGameDatabase;
 	}
@@ -7626,7 +7702,10 @@ void CvGlobals::SetGameDatabase(Database::Connection* pGameDatabase)
 	// The host injects the loaded database through this hook after boot; the Defines lookup the
 	// 32-bit build prepares in CvGlobals::init is prepared here instead (boot has no database yet).
 	if(m_pGameDatabase)
+	{
+		DefinesLookupGuard kGuard;
 		m_pGameDatabase->Execute(m_kGlobalDefinesLookup, "SELECT Value from Defines where Name = ? LIMIT 1");
+	}
 #endif
 }
 //------------------------------------------------------------------------------

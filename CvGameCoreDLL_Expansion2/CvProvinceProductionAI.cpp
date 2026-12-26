@@ -13,6 +13,7 @@
 #include "CvGameCoreUtils.h"
 #include "CvBuildingClasses.h"
 #include "CvUnitClasses.h"
+#include "CvLaborPower.h"
 
 #include "LintFree.h"
 
@@ -137,7 +138,7 @@ void CvProvinceProductionAI::ChooseProduction(int iProv, CvCity* pCity)
 	// Always need workers first
 	if (NeedWorkers(iProv, pCity))
 	{
-		UnitTypes eWorker = (UnitTypes)GC.getInfoTypeForString("UNIT_WORKER");
+		UnitTypes eWorker = CvLaborPower::IsEnabled() ? m_pPlayer->GetLaborPower()->GetTrainingUnit() : (UnitTypes)GC.getInfoTypeForString("UNIT_WORKER");
 		if (eWorker != NO_UNIT && pCity->canTrain(eWorker))
 		{
 			pCity->pushOrder(ORDER_TRAIN, eWorker, -1, false, false, false);
@@ -235,6 +236,8 @@ void CvProvinceProductionAI::ChooseProduction(int iProv, CvCity* pCity)
 bool CvProvinceProductionAI::NeedWorkers(int iProv, CvCity* pCity)
 {
 	if (m_pPlayer == NULL) return false;
+	if (CvLaborPower::IsEnabled())
+		return SuzerainProdDefine("SUZERAIN_PROVINCE_WORKERS_PER_CITY") > 0 && m_pPlayer->GetLaborPower()->WantsTraining(pCity, false);
 
 	int iWorkers = 0;
 	int iLoop = 0;

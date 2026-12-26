@@ -796,6 +796,10 @@ protected:
 	LUAAPIEXTN(GetDefendedAgainstSpreadUntilTurn, int);
 
 	LUAAPIEXTN(IsAllowSpaceshipLaunch, bool);
+	LUAAPIEXTN(GetLaborPower, int);
+	LUAAPIEXTN(GetLaborPowerCap, int);
+	LUAAPIEXTN(GetLaborPowerLevel, int);
+	LUAAPIEXTN(ChangeLaborPower, void, iChange);
 };
 
 #endif //CVLUACITY_H

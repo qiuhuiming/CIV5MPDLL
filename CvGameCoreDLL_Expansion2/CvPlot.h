@@ -959,6 +959,12 @@ public:
 	CvSeeder GetPseudoRandomSeed() const;
 
 protected:
+	// Keep the original Lua/network entry points unambiguous. Only the LP scheduler
+	// can identify an automatic terrain build at the point it actually finishes.
+	friend class CvLaborPower;
+	bool ChangeBuildProgressInternal(BuildTypes eBuild, int iChange, PlayerTypes ePlayer, bool bAutomaticTerrain);
+	void SetImprovementInternal(ImprovementTypes eNewValue, PlayerTypes eBuilder, bool bAutomaticTerrain);
+
 	class PlotBoolField
 	{
 	public:
@@ -1074,6 +1080,7 @@ protected:
 
 	FAutoArchiveClassContainer<CvPlot> m_syncArchive; // this must appear before the first auto variable in the class
 	FAutoVariable<char, CvPlot> /*FeatureTypes*/ m_eFeatureType;
+	FAutoVariable<bool, CvPlot> m_bAutomaticTerrain; // LP may upgrade this particular improvement
 	char /*ResourceTypes*/ m_eResourceType;
 	char /*ImprovementTypes*/ m_eImprovementType;
 	char /*ImprovementTypes*/ m_eImprovementTypeUnderConstruction;

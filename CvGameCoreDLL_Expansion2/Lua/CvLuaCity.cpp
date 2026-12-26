@@ -14,6 +14,7 @@
 #include "CvLuaUnit.h"
 #include "NetworkMessageUtil.h"
 #include <CvGameCoreUtils.h>
+#include "../CvLaborPower.h"
 #include "../CvModEvents.h"
 
 //Utility macro for registering methods
@@ -25,6 +26,7 @@
 using namespace CvLuaArgs;
 void CvLuaCity::RegistStaticFunctions() {
 	REGIST_STATIC_FUNCTION(CvLuaCity::lKill);
+	REGIST_STATIC_FUNCTION(CvLuaCity::lChangeLaborPower);
 	REGIST_STATIC_FUNCTION(CvLuaCity::lSetMadeAttack);
 	REGIST_STATIC_FUNCTION(CvLuaCity::lClearOrderQueue);
 	REGIST_STATIC_FUNCTION(CvLuaCity::lClearWorkingOverride);
@@ -840,6 +842,10 @@ void CvLuaCity::PushMethods(lua_State* L, int t)
 #endif
 #ifdef MOD_GLOBAL_CITY_SCALES
 	Method(GetScale);
+	Method(GetLaborPower);
+	Method(GetLaborPowerCap);
+	Method(GetLaborPowerLevel);
+	Method(ChangeLaborPower);
 	Method(CanGrowNormally);
 #endif
 
@@ -3737,6 +3743,35 @@ int CvLuaCity::lChangeResistanceTurns(lua_State* L)
 int CvLuaCity::lIsRazing(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvCity::IsRazing);
+}
+//------------------------------------------------------------------------------
+//int GetLaborPower(); laborers that belong to the city
+int CvLuaCity::lGetLaborPower(lua_State* L)
+{
+	return BasicLuaMethod(L, &CvCity::GetLaborPower);
+}
+//int GetLaborPowerCap(); most laborers at the size of the city
+int CvLuaCity::lGetLaborPowerCap(lua_State* L)
+{
+	lua_pushinteger(L, CvLaborPower::GetCap(GetInstance(L)));
+	return 1;
+}
+//int GetLaborPowerLevel(); highest size level that gave a laborer
+int CvLuaCity::lGetLaborPowerLevel(lua_State* L)
+{
+	return BasicLuaMethod(L, &CvCity::GetLaborPowerLevel);
+}
+//void ChangeLaborPower(int iChange); ignores the cap. Has to run on every machine
+int CvLuaCity::lChangeLaborPower(lua_State* L)
+{
+	CvCity* pkCity = GetInstance(L);
+	const int iChange = luaL_checkint(L, 2);
+	if(CvLaborPower::IsEnabled())
+	{
+		pkCity->ChangeLaborPower(iChange);
+		GET_PLAYER(pkCity->getOwner()).GetLaborPower()->NumbersChanged();
+	}
+	return 0;
 }
 //int GetRazingTurns();
 int CvLuaCity::lGetRazingTurns(lua_State* L)

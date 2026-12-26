@@ -1675,6 +1675,17 @@ public:
 		return m_featureImpassableCount[eIndex] > 0;
 	}
 
+	// Promotions that open a feature or a terrain with a technology (CvUnitMovement::CanEnterTerrain)
+	bool IsAllowFeaturePassable(FeatureTypes eIndex) const
+	{
+		return m_Promotions.GetAllowFeaturePassable(eIndex);
+	}
+
+	bool IsAllowTerrainPassable(TerrainTypes eIndex) const
+	{
+		return m_Promotions.GetAllowTerrainPassable(eIndex);
+	}
+
 	int getExtraTerrainAttackPercent(TerrainTypes eIndex) const;
 	void changeExtraTerrainAttackPercent(TerrainTypes eIndex, int iChange);
 	int getExtraTerrainDefensePercent(TerrainTypes eIndex) const;

@@ -1463,7 +1463,7 @@ int PathValid(CvAStarNode* parent, CvAStarNode* node, int data, const void* poin
 	int iStartMoves = parent->m_iData1;
 	iNumTurns = parent->m_iData2;
 
-	if(iStartMoves == 0)
+	if(CvUnitMovement::StartsNewTurn(iStartMoves))
 	{
 		iNumTurns++;
 	}
@@ -1768,7 +1768,7 @@ int PathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointe
 		int iStartMoves = parent->m_iData1;
 		iTurns = parent->m_iData2;
 
-		if(iStartMoves == 0)
+		if(CvUnitMovement::StartsNewTurn(iStartMoves))
 		{
 			iTurns++;
 			iStartMoves = pCacheData->baseMoves((pToPlot->isWater() && !pToPlot->IsAllowsWalkWater()) ? DOMAIN_SEA : DOMAIN_LAND) * GC.getMOVE_DENOMINATOR();
@@ -1783,7 +1783,7 @@ int PathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointe
 		}
 		else
 		{
-			iMoves = std::min(iMoves, std::max(0, iStartMoves - kStep.m_iCost));
+			iMoves = std::min(iMoves, CvUnitMovement::MovesAfterStep(iStartMoves, kStep.m_iCost));
 		}
 	}
 
@@ -2211,7 +2211,7 @@ int IgnoreUnitsPathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const v
 		int iStartMoves = parent->m_iData1;
 		iTurns = parent->m_iData2;
 
-		if(iStartMoves == 0)
+		if(CvUnitMovement::StartsNewTurn(iStartMoves))
 		{
 			iTurns++;
 			iStartMoves = pCacheData->baseMoves((pToPlot->isWater() && !pToPlot->IsAllowsWalkWater()) ? DOMAIN_SEA : DOMAIN_LAND) * GC.getMOVE_DENOMINATOR();
@@ -2219,7 +2219,7 @@ int IgnoreUnitsPathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const v
 
 		// We can't use maxMoves, because that checks where the unit is currently, and we're plotting a path so we have to see
 		// what the max moves would be like if the unit was already at the desired location.
-		iMoves = std::min(iMoves, std::max(0, iStartMoves - GetUnitPathStep(pUnit, pFromPlot, pToPlot, false /*bZOC*/, finder).cost(pCacheData->maxMoves(), 0)));
+		iMoves = std::min(iMoves, CvUnitMovement::MovesAfterStep(iStartMoves, GetUnitPathStep(pUnit, pFromPlot, pToPlot, false /*bZOC*/, finder).cost(pCacheData->maxMoves(), 0)));
 	}
 
 	FAssertMsg(iMoves >= 0, "iMoves is expected to be non-negative (invalid Index)");
@@ -2868,7 +2868,7 @@ int BuildRouteCost(CvAStarNode* parent, CvAStarNode* node, int data, const void*
 	}
 
 	// if the tile already been tagged for building a road, then provide a discount
-	if(pPlot->GetBuilderAIScratchPadTurn() == GC.getGame().getGameTurn() && pPlot->GetBuilderAIScratchPadPlayer() == ePlayer)
+	if(!(iFlags & PATH_BUILD_ROUTE_BY_LABOR_POWER) && pPlot->GetBuilderAIScratchPadTurn() == GC.getGame().getGameTurn() && pPlot->GetBuilderAIScratchPadPlayer() == ePlayer)
 	{
 		iMaxValue = (int)(iMaxValue * PATH_BUILD_ROUTE_ALREADY_FLAGGED_DISCOUNT);
 	}
@@ -2910,6 +2910,11 @@ int BuildRouteValid(CvAStarNode* parent, CvAStarNode* node, int data, const void
 	}
 
 	PlayerTypes ePlotOwnerPlayer = pNewPlot->getOwner();
+	if((iFlags & PATH_BUILD_ROUTE_BY_LABOR_POWER) && ePlotOwnerPlayer != NO_PLAYER && atWar(pNewPlot->getTeam(), thisPlayer.getTeam()))
+	{
+		return pNewPlot->isCity() ? FALSE : TRUE;
+	}
+
 	if(ePlotOwnerPlayer != NO_PLAYER && !pNewPlot->IsFriendlyTerritory(ePlayer))
 	{
 		PlayerTypes eMajorPlayer = NO_PLAYER;
@@ -3728,7 +3733,7 @@ int TacticalAnalysisMapPathValid(CvAStarNode* parent, CvAStarNode* node, int dat
 	int iStartMoves = parent->m_iData1;
 	iNumTurns = parent->m_iData2;
 
-	if(iStartMoves == 0)
+	if(CvUnitMovement::StartsNewTurn(iStartMoves))
 	{
 		iNumTurns++;
 	}

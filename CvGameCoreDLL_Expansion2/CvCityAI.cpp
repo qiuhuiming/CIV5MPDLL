@@ -21,6 +21,7 @@
 #include "CvCitySpecializationAI.h"
 #include "CvWonderProductionAI.h"
 #include "CvGrandStrategyAI.h"
+#include "CvLaborPower.h"
 #include "cvStopWatch.h"
 
 // must be included after all other headers
@@ -188,6 +189,11 @@ void CvCityAI::AI_chooseProduction(bool bInterruptWonders)
 		}
 	}
 
+	else if(CvLaborPower::IsEnabled() && kOwner.GetLaborPower()->TrainsNext(this))
+	{
+		pushOrder(ORDER_TRAIN, kOwner.GetLaborPower()->GetTrainingUnit(), -1, false, false, false, false);
+		AI_setChooseProductionDirty(false);
+	}
 	else
 	{
 		m_pCityStrategyAI->ChooseProduction(false);

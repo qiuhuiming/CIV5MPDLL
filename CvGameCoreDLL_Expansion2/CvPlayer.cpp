@@ -50,6 +50,7 @@
 #include "CvDealAI.h"
 #include "CvImprovementClasses.h"
 #include "CvBuilderTaskingAI.h"
+#include "CvLaborPower.h"
 #include "CvDangerPlots.h"
 #include "CvCityConnections.h"
 #include "CvNotifications.h"
@@ -91,7 +92,7 @@
 // Version 1 
 //	 * CvPlayer save version reset for expansion pack 2.
 //------------------------------------------------------------------------------
-const int g_CurrentCvPlayerVersion = 22;
+const int g_CurrentCvPlayerVersion = 24;
 
 //Simply empty check utility.
 bool isEmpty(const char* szString)
@@ -718,6 +719,7 @@ CvPlayer::CvPlayer() :
 	, m_strPlayerFiefState("CvPlayer::m_strPlayerFiefState", m_syncArchive)
 	, m_strPlayerRelicState("CvPlayer::m_strPlayerRelicState", m_syncArchive)
 	, m_strPlayerEventState("CvPlayer::m_strPlayerEventState", m_syncArchive)
+	, m_iLaborPowerHash("CvPlayer::m_iLaborPowerHash", m_syncArchive)
 {
 	m_pPlayerPolicies = FNEW(CvPlayerPolicies, c_eCiv5GameplayDLL, 0);
 	m_pEconomicAI = FNEW(CvEconomicAI, c_eCiv5GameplayDLL, 0);
@@ -739,6 +741,7 @@ CvPlayer::CvPlayer() :
 	m_pMinorCivAI = FNEW(CvMinorCivAI, c_eCiv5GameplayDLL, 0);
 	m_pDealAI = FNEW(CvDealAI, c_eCiv5GameplayDLL, 0);
 	m_pBuilderTaskingAI = FNEW(CvBuilderTaskingAI, c_eCiv5GameplayDLL, 0);
+	m_pLaborPower = FNEW(CvLaborPower, c_eCiv5GameplayDLL, 0);
 	m_pDangerPlots = FNEW(CvDangerPlots, c_eCiv5GameplayDLL, 0);
 	m_pCityConnections = FNEW(CvCityConnections, c_eCiv5GameplayDLL, 0);
 	m_pTreasury = FNEW(CvTreasury, c_eCiv5GameplayDLL, 0);
@@ -802,6 +805,7 @@ CvPlayer::~CvPlayer()
 	delete m_pMinorCivAI;
 	delete m_pDealAI;
 	delete m_pBuilderTaskingAI;
+	delete m_pLaborPower;
 	SAFE_DELETE(m_pCityConnections);
 	SAFE_DELETE(m_pNotifications);
 #if defined(MOD_API_PLAYER_LOGS)
@@ -1076,6 +1080,7 @@ void CvPlayer::uninit()
 	m_pMinorCivAI->Uninit();
 	m_pDealAI->Uninit();
 	m_pBuilderTaskingAI->Uninit();
+	m_pLaborPower->Reset();
 	m_pCityConnections->Uninit();
 	if(m_pNotifications)
 	{
@@ -1703,6 +1708,7 @@ void CvPlayer::reset(PlayerTypes eID, bool bConstructorCall)
 {
 	m_syncArchive.reset();
 	m_iTeamVisibilityHash = 0;
+	m_iLaborPowerHash = 0;
 	GC.getMap().SetVisibilityHashesDirty();
 	//--------------------------------
 	// Uninit class
@@ -2002,6 +2008,7 @@ void CvPlayer::reset(PlayerTypes eID, bool bConstructorCall)
 		m_pMinorCivAI->Init(this);
 		m_pDealAI->Init(this);
 		m_pBuilderTaskingAI->Init(this);
+		m_pLaborPower->Init(this);
 		m_pCityConnections->Init(this);
 		if(m_pNotifications)
 		{
@@ -2421,7 +2428,7 @@ void CvPlayer::initFreeUnits(CvGameInitialItemsOverrides& /*kOverrides*/)
 	if(!isHuman())
 		iFreeCount += gameHandicap.getAIStartingWorkerUnits();
 
-	if(iFreeCount > 0 && !isMinorCiv())
+	if(iFreeCount > 0 && !isMinorCiv() && !CvLaborPower::IsEnabled())
 		addFreeUnitAI(UNITAI_WORKER, iFreeCount);
 
 	// Explore units
@@ -2535,7 +2542,7 @@ CvPlot* CvPlayer::addFreeUnit(UnitTypes eUnit, UnitAITypes eUnitAI)
 	CvPlot* pReturnValuePlot = NULL;
 
 	CvUnitEntry* pkUnitInfo = GC.getUnitInfo(eUnit);
-	if(pkUnitInfo == NULL)
+	if(pkUnitInfo == NULL || CvLaborPower::IsWorker(eUnit))
 		return pReturnValuePlot;
 
 #if defined(MOD_BUGFIX_FREE_RELIGIOUS_UNITS)
@@ -3150,6 +3157,8 @@ CvCity* CvPlayer::acquireCity(CvCity* pOldCity, bool bConquest, bool bGift, bool
 	eOldOwner = pOldCity->getOwner();
 	eOriginalOwner = pOldCity->getOriginalOwner();
 	const int iOldCityID = pOldCity->GetID();
+	const int iLaborPower = pOldCity->GetLaborPower();
+	const int iLaborPowerLevel = pOldCity->GetLaborPowerLevel();
 	// What plunder can bring to a barbarian king stays in his cities when he is defeated
 	const bool bKingBeaten = bConquest && pOldCity->getOwner() == BARBARIAN_PLAYER && CvBarbarianTribes::IsSurrendering(iOldCityID, GetID());
 
@@ -3434,6 +3443,12 @@ CvCity* CvPlayer::acquireCity(CvCity* pOldCity, bool bConquest, bool bGift, bool
 	pNewCity = initCity(pCityPlot->getX(), pCityPlot->getY(), !bConquest, (!bConquest && !bGift), NO_RELIGION, strName.c_str());
 
 	CvAssertMsg(pNewCity != NULL, "NewCity is not assigned a valid value");
+	if(iLaborPowerLevel > 0)
+	{
+		// The laborers belong to the city, and a size level gives one only once. A first capital keeps its bonus
+		pNewCity->ChangeLaborPower(iLaborPower - pNewCity->GetLaborPowerLevel());
+		pNewCity->SetLaborPowerLevel(iLaborPowerLevel);
+	}
 
 #ifdef _MSC_VER
 #pragma warning ( push )
@@ -4180,6 +4195,9 @@ CvCity* CvPlayer::acquireCity(CvCity* pOldCity, bool bConquest, bool bGift, bool
 	}
 	if (pNewCity != NULL)
 	{
+		m_pLaborPower->NumbersChanged();
+		if(eOldOwner != GetID() && GET_PLAYER(eOldOwner).isAlive())
+			GET_PLAYER(eOldOwner).GetLaborPower()->NumbersChanged();
 		BuildingCityAura::OnCityAcquired(*pNewCity, eOldOwner);
 		PlayerChronicle::OnCityCaptured(*this, *pNewCity, bConquest, eOldOwner);
 		ModEvents::OnCityCaptured(*this, *pNewCity, eOldOwner);
@@ -8313,8 +8331,15 @@ bool CvPlayer::canReceiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit) 
 			}
 		}
 
+		// Laborers in place of workers: they need a tile to improve
+		if(CvLaborPower::IsWorker(eUnit))
+		{
+			BuildTypes eBuild = NO_BUILD;
+			if(m_pLaborPower->GetRewardPlot(pPlot, eBuild) == NULL)
+				return false;
+		}
 		// Builders
-		if(pUnitInfo->GetWorkRate() > 0)
+		else if(pUnitInfo->GetWorkRate() > 0)
 		{
 			// Max limit
 			if(GetMaxNumBuilders() > -1 && GetNumBuilders() >= GetMaxNumBuilders())
@@ -8910,7 +8935,11 @@ void CvPlayer::receiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit)
 	{
 		eUnit = (UnitTypes)getCivilizationInfo().getCivilizationUnits(kGoodyInfo.getUnitClassType());
 
-		if(eUnit != NO_UNIT)
+		if(CvLaborPower::IsWorker(eUnit))
+		{
+			m_pLaborPower->FinishRewardPlot(pPlot);
+		}
+		else if(eUnit != NO_UNIT)
 		{
 			CvUnit* pNewUnit = initUnit(eUnit, pPlot->getX(), pPlot->getY());
 			// see if there is an open spot to put him - no over-stacking allowed!
@@ -9423,6 +9452,7 @@ void CvPlayer::found(int iX, int iY)
 		}
 	}
 
+	m_pLaborPower->NumbersChanged();
 	if(isHuman() && getAdvancedStartPoints() < 0)
 	{
 		// Human player is prompted to choose production BEFORE the AI runs for the turn.
@@ -9479,7 +9509,7 @@ void CvPlayer::found(int iX, int iY)
 bool CvPlayer::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bIgnoreCost, bool bIgnoreUniqueUnitStatus, CvString* toolTipSink) const
 {
 	CvUnitEntry* pUnitInfoPtr = GC.getUnitInfo(eUnit);
-	if(pUnitInfoPtr == NULL)
+	if(pUnitInfoPtr == NULL || CvLaborPower::IsWorker(eUnit))
 		return false;
 
 	CvUnitEntry& pUnitInfo = *pUnitInfoPtr;
@@ -10536,6 +10566,9 @@ int CvPlayer::getProductionNeeded(UnitTypes eUnit) const
 	CvAssert(pkUnitClassInfo);
 	if(pkUnitClassInfo == NULL)
 		return 0;
+
+	if(CvLaborPower::IsWorker(eUnit))
+		return m_pLaborPower->GetTrainingCost();
 
 	int iProductionNeeded = pkUnitEntry->GetProductionCost();
 	iProductionNeeded *= 100 + getUnitClassCount(eUnitClass) * pkUnitClassInfo->getInstanceCostModifier();
@@ -22190,6 +22223,7 @@ void CvPlayer::setCapitalCity(CvCity* pNewCapitalCity)
 			m_iCapitalCityID = pNewCapitalCity->GetID();
 
 			pNewCapitalCity->SetEverCapital(true);
+			m_pLaborPower->GiveCapitalBonus();
 
 #ifdef MOD_GLOBAL_CORRUPTION
 			if (MOD_GLOBAL_CORRUPTION)
@@ -24024,6 +24058,9 @@ void CvPlayer::setTurnActive(bool bNewValue, bool bDoTurn)
 
 					m_pBuilderTaskingAI->Update();
 				}
+
+				if(kGame.isFinalInitialized())
+					m_pLaborPower->DoTurn();
 
 				if(kGame.isFinalInitialized())
 				{
@@ -31931,6 +31968,12 @@ CvBuilderTaskingAI* CvPlayer::GetBuilderTaskingAI() const
 }
 
 //	--------------------------------------------------------------------------------
+CvLaborPower* CvPlayer::GetLaborPower() const
+{
+	return m_pLaborPower;
+}
+
+//	--------------------------------------------------------------------------------
 /// Get the city connection that gives you information about the route connections between cities
 CvCityConnections* CvPlayer::GetCityConnections() const
 {
@@ -33261,8 +33304,16 @@ void CvPlayer::Read(FDataStream& kStream)
 	// Merged tdxjk field: read last to match the Write order.
 	MOD_SERIALIZE_READ(172, kStream, m_iProvinceMobilization, 0);
 	MOD_SERIALIZE_READ(172, kStream, m_iLastPolicyAdoptedTurn, -1);
-	MOD_SERIALIZE_READ(173, kStream, m_iPlagueThresholdModGlobal, 0);
-	MOD_SERIALIZE_READ(173, kStream, m_iPlagueTurnModGlobal, 0);
+	// The LP-only build wrote version 23 without the two upstream plague fields. Both used DLL version 173.
+	if(uiVersion != 23)
+	{
+		MOD_SERIALIZE_READ(173, kStream, m_iPlagueThresholdModGlobal, 0);
+		MOD_SERIALIZE_READ(173, kStream, m_iPlagueTurnModGlobal, 0);
+	}
+	if (uiVersion >= 23)
+	{
+		m_pLaborPower->Read(kStream);
+	}
 }
 
 //	--------------------------------------------------------------------------------
@@ -34146,11 +34197,12 @@ void CvPlayer::Write(FDataStream& kStream) const
 	kStream << m_strPlayerRelicState;
 	kStream << m_strPlayerEventState;
 
-	// Must stay last: see the read side.
+	// Must stay here: see the read side.
 	MOD_SERIALIZE_WRITE(kStream, m_iProvinceMobilization);
 	MOD_SERIALIZE_WRITE(kStream, m_iLastPolicyAdoptedTurn);
 	MOD_SERIALIZE_WRITE(kStream, m_iPlagueThresholdModGlobal);
 	MOD_SERIALIZE_WRITE(kStream, m_iPlagueTurnModGlobal);
+	m_pLaborPower->Write(kStream);
 }
 
 //	--------------------------------------------------------------------------------
@@ -40446,7 +40498,9 @@ void CvPlayer::DoProvinceBuildTurn()
 					CvUnitEntry* pInfo = GC.getUnitInfo(eUnit);
 					if (pInfo != NULL)
 					{
-						if (pInfo->GetDefaultUnitAIType() == UNITAI_WORKER && iWorkers < iCities * iWorkersPerCity)
+						if (CvLaborPower::IsWorker(eUnit))
+							bUrgent = m_pLaborPower->WantsTraining(pCity, true);
+						else if (pInfo->GetDefaultUnitAIType() == UNITAI_WORKER && iWorkers < iCities * iWorkersPerCity)
 							bUrgent = true;
 						else if (pInfo->GetDomainType() == DOMAIN_SEA && pCity->isCoastal() && iNavalUnits < iCoastalCities)
 							bUrgent = true;
@@ -40485,9 +40539,9 @@ void CvPlayer::DoProvinceBuildTurn()
 			// their garrison: that is the one thing the city AI will not keep.
 			if (!isHuman() && !bNeedGarrison) continue;
 
-			if (isHuman() && iWorkersPerCity > 0 && iWorkers < iCities * iWorkersPerCity)
+			if (isHuman() && iWorkersPerCity > 0 && (CvLaborPower::IsEnabled() ? m_pLaborPower->WantsTraining(pCity, false) : iWorkers < iCities * iWorkersPerCity))
 			{
-				UnitTypes eWorker = (UnitTypes)GC.getInfoTypeForString("UNIT_WORKER", true);
+				UnitTypes eWorker = CvLaborPower::IsEnabled() ? m_pLaborPower->GetTrainingUnit() : (UnitTypes)GC.getInfoTypeForString("UNIT_WORKER", true);
 				if (eWorker != NO_UNIT && pCity->canTrain(eWorker, false, false, false, false))
 				{
 					pCity->pushOrder(ORDER_TRAIN, eWorker, -1, false, false, true);
@@ -46892,6 +46946,22 @@ bool CvPlayer::IsEverConqueredBy(PlayerTypes ePlayer)
 void CvPlayer::SetTeamVisibilityHash(int iHash)
 {
 	m_iTeamVisibilityHash = iHash;
+}
+
+// Check the same stable records as the save (including in-flight orders),
+// never pointers, process-local caches or Lua query results.
+void CvPlayer::UpdateLaborPowerSync()
+{
+	if(!GC.getGame().isNetworkMultiPlayer() || !CvLaborPower::IsEnabled())
+		return;
+	FMemoryStream stream;
+	m_pLaborPower->Write(stream);
+	const unsigned char* pData = reinterpret_cast<const unsigned char*>(stream.GetBuf());
+	uint uiHash = 2166136261u;
+	const uint uiLength = stream.GetEOF();
+	for(uint i = 0; i < uiLength; i++)
+		uiHash = (uiHash ^ pData[i]) * 16777619u;
+	m_iLaborPowerHash = (int)uiHash;
 }
 
 const FAutoArchive& CvPlayer::getSyncArchive() const

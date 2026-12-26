@@ -116,6 +116,18 @@ bool CvCityScaleEntry::CacheResults(Database::Results& kResults, CvDatabaseUtili
 	m_bCanImmigrantIn = kResults.GetBool("CanImmigrantIn");
 	m_bCanImmigrantOut = kResults.GetBool("CanImmigrantOut");
 
+	// A table of its own, because mods fill CityScales again after the defaults
+	{
+		std::string strKey = "CityScales - LaborPowerCap";
+		Database::Results* pResults = kUtility.GetResults(strKey);
+		if (pResults == NULL)
+			pResults = kUtility.PrepareResults(strKey, "select Cap from CityScale_LaborPowerCap where CityScaleType = ?;");
+		pResults->Bind(1, szThisType, lenThisType, false);
+		if (pResults->Step())
+			m_iLaborPowerCap = pResults->GetInt(0);
+		pResults->Reset();
+	}
+
 #ifdef DEBUG_CvCityScaleEntry
 	CUSTOMLOG("CvCityScaleEntry::CacheResults end!");
 #endif

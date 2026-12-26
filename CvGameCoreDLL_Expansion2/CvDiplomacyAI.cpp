@@ -11,6 +11,7 @@
 #include "cvStopWatch.h"
 #include "ICvDLLUserInterface.h"
 #include "CvDiplomacyAI.h"
+#include "CvLaborPower.h"
 #include "CvMinorCivAI.h"
 #include "CvGrandStrategyAI.h"
 #include "CvEconomicAI.h"
@@ -14025,7 +14026,7 @@ void CvDiplomacyAI::DoContactMinorCivs()
 			}
 
 			// Calculate desirability to bully a unit from this minor
-			if(bWantsToBullyUnit && !bWantsToBuyoutThisMinor && !bWantsToGiveGoldToThisMinor)  //antonjs: todo: xml
+			if(bWantsToBullyUnit && !CvLaborPower::IsEnabled() && !bWantsToBuyoutThisMinor && !bWantsToGiveGoldToThisMinor)  //antonjs: todo: xml
 			{
 				int iValue = 100; //antonjs: todo: XML, bully threshold
 				if(eApproach == MINOR_CIV_APPROACH_BULLY)
@@ -26093,7 +26094,7 @@ void CvDiplomacyAI::DoCityStateQuestAI()
 				// Only attempt the bully when it can actually succeed, otherwise we would
 				// give up our own protection (see the exception below) for nothing.
 				if (pTargetAI != NULL
-					&& (pTargetAI->CanMajorBullyGold(eMe) || pTargetAI->CanMajorBullyUnit(eMe)))
+					&& (pTargetAI->CanMajorBullyGold(eMe) || (!CvLaborPower::IsEnabled() && pTargetAI->CanMajorBullyUnit(eMe))))
 				{
 					bool bExempt = IsCityStateQuestTargetExempt(eTargetMinor);
 
@@ -26114,7 +26115,7 @@ void CvDiplomacyAI::DoCityStateQuestAI()
 							if (iBullyGold > 0)
 								pTargetAI->DoMajorBullyGold(eMe, iBullyGold);
 						}
-						else if (pTargetAI->CanMajorBullyUnit(eMe))
+						else if (!CvLaborPower::IsEnabled() && pTargetAI->CanMajorBullyUnit(eMe))
 						{
 							UnitTypes eWorker = m_pPlayer->GetSpecificUnitType("UNITCLASS_WORKER");
 							if (eWorker != NO_UNIT)
