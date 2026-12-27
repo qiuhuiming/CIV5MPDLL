@@ -2575,7 +2575,8 @@ BuildTypes CvLaborPower::GetWantedBuild(CvPlot* pPlot, int& iStep) const
 }
 
 // Repair first. On empty land try a resource connection, then a unique,
-// then the original terrain rules. Only automatic terrain builds may be replaced.
+// then the original terrain rules. Only automatic terrain builds may be replaced:
+// by a unique, or by the connection of a strategic resource that came to light.
 BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 {
 	iStep = NO_STEP;
@@ -2585,6 +2586,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	const Tables& t = GetTables();
 	BuildTypes eBuild = NO_BUILD;
 	bool bResource = false;
+	bool bRebuild = false;
 	bool bClear = false;
 	const FeatureTypes eFeature = pPlot->getFeatureType();
 	const ResourceTypes eResource = pPlot->getResourceType(m_pPlayer->getTeam());
@@ -2597,11 +2599,21 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	{
 		// Never reopen a connected resource, a special improvement or a tile
 		// whose provenance is unknown (old save, new owner, script, unit).
-		if(!pPlot->m_bAutomaticTerrain || eResource != NO_RESOURCE || pPlot->IsImprovementPillaged() || pPlot->IsRoutePillaged())
+		if(!pPlot->m_bAutomaticTerrain || pPlot->IsImprovementPillaged() || pPlot->IsRoutePillaged())
 			return NO_BUILD;
-		eBuild = GetUniqueBuild(pPlot, eResource);
-		if(eBuild == NO_BUILD)
-			return NO_BUILD;
+		if(eResource != NO_RESOURCE)
+		{
+			if(GC.getResourceInfo(eResource)->getResourceUsage() != RESOURCEUSAGE_STRATEGIC
+				|| GC.getImprovementInfo(pPlot->getImprovementType())->IsImprovementResourceTrade(eResource))
+				return NO_BUILD;
+			bRebuild = true;
+		}
+		else
+		{
+			eBuild = GetUniqueBuild(pPlot, eResource);
+			if(eBuild == NO_BUILD)
+				return NO_BUILD;
+		}
 	}
 	if(eBuild == NO_BUILD && eFeature != NO_FEATURE && eFeature == t.eFalloutFeature && m_pPlayer->canBuild(pPlot, t.eFallout))
 		eBuild = t.eFallout;
@@ -2625,7 +2637,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 		// Keep the normal wait for a known connector. Never put a Moai over it.
 		if(eBuild == NO_BUILD)
 			eBuild = GetUniqueBuild(pPlot, eResource);
-		if(eBuild == NO_BUILD && !aeBuilds.empty())
+		if(eBuild == NO_BUILD && (bRebuild || !aeBuilds.empty()))
 			return NO_BUILD;
 		bResource = eBuild != NO_BUILD && GC.getResourceInfo(eResource)->getResourceUsage() != RESOURCEUSAGE_BONUS;
 	}
