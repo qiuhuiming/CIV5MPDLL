@@ -469,7 +469,7 @@ public:
 	void processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, CvArea* pArea);
 	int GetBuildingClassYieldChange(BuildingClassTypes eBuildingClass, YieldTypes eYieldType);
 
-	bool canBuild(const CvPlot* pPlot, BuildTypes eBuild, bool bTestEra = false, bool bTestVisible = false, bool bTestGold = true, bool bTestPlotOwner = true, bool bIgnoreSame = false) const;
+	bool canBuild(const CvPlot* pPlot, BuildTypes eBuild, bool bTestEra = false, bool bTestVisible = false, bool bTestGold = true, bool bTestPlotOwner = true, bool bIgnoreSame = false, bool bIgnoreNextDoor = false) const;
 	bool IsBuildBlockedByFeature(BuildTypes eBuild, FeatureTypes eFeature) const;
 	int getBuildCost(const CvPlot* pPlot, BuildTypes eBuild) const;
 	RouteTypes getBestRoute(CvPlot* pPlot = NULL) const;

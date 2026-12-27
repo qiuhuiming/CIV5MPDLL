@@ -2546,10 +2546,16 @@ const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int
 	return NULL;
 }
 
+// Improvements.NoTwoAdjacent: while such a build is under way, canBuild refuses the same one on every neighboring tile
+bool CvLaborPower::IsBlockedNextDoor(const CvPlot* pPlot, BuildTypes eBuild) const
+{
+	return !m_pPlayer->canBuild(pPlot, eBuild) && m_pPlayer->canBuild(pPlot, eBuild, false, false, true, true, false, true /*bIgnoreNextDoor*/);
+}
+
 const char* CvLaborPower::WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep) const
 {
 	if(eBuild == NO_BUILD || !m_pPlayer->canBuild(pPlot, eBuild))
-		return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
+		return eBuild != NO_BUILD && IsBlockedNextDoor(pPlot, eBuild) ? "TXT_KEY_LABOR_POWER_WHY_NEXT_DOOR" : "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
 	if(pPlot->isWater() && !CanWorkAtSea())
 		return "TXT_KEY_LABOR_POWER_WHY_NO_SEA";
 	const char* szLand = WhyNotLand(pPlot, eBuild, iStep);
@@ -2571,10 +2577,13 @@ const char* CvLaborPower::WhyNotBuild(CvPlot* pPlot, BuildTypes eBuild) const
 	const Tables& t = GetTables();
 	if(pPlot == NULL || eBuild < 0 || eBuild >= (int)t.abWorkerBuild.size() || !t.abWorkerBuild[eBuild] || pPlot->isCity() || !pPlot->isRevealed(m_pPlayer->getTeam()))
 		return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
-	if(!m_pPlayer->canBuild(pPlot, eBuild))
+	const bool bNextDoor = IsBlockedNextDoor(pPlot, eBuild);
+	if(!bNextDoor && !m_pPlayer->canBuild(pPlot, eBuild))
 		return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
 	if(pPlot->isWater() && !CanWorkAtSea())
 		return "TXT_KEY_LABOR_POWER_WHY_NO_SEA";
+	if(bNextDoor)
+		return "TXT_KEY_LABOR_POWER_WHY_NEXT_DOOR";
 	const char* szLand = WhyNotLand(pPlot, eBuild, STEP_ORDER);
 	if(szLand != NULL)
 		return szLand;

@@ -2746,11 +2746,11 @@ bool CvPlot::canHaveImprovement(ImprovementTypes eImprovement, TeamTypes eTeam, 
 //	--------------------------------------------------------------------------------
 bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible, bool bTestPlotOwner) const
 {
-	return CanBuildInternal(eBuild, ePlayer, bTestVisible, bTestPlotOwner, false);
+	return CanBuildInternal(eBuild, ePlayer, bTestVisible, bTestPlotOwner, false, false);
 }
 
 //	--------------------------------------------------------------------------------
-bool CvPlot::CanBuildInternal(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible, bool bTestPlotOwner, bool bIgnoreSame) const
+bool CvPlot::CanBuildInternal(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible, bool bTestPlotOwner, bool bIgnoreSame, bool bIgnoreNextDoor) const
 {
 	TeamTypes eTeam = GET_PLAYER(ePlayer).getTeam();
 
@@ -2920,7 +2920,7 @@ bool CvPlot::CanBuildInternal(BuildTypes eBuild, PlayerTypes ePlayer, bool bTest
 								return false;
 							}
 							int iBuildProgress = pAdjacentPlot->getBuildProgress(eBuild);
-							if (iBuildProgress > 0)
+							if (iBuildProgress > 0 && !bIgnoreNextDoor)
 							{
 								return false;
 							}

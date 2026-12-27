@@ -11775,9 +11775,9 @@ int CvPlayer::GetWorldWonderYieldChange(int iYield)
 
 //	--------------------------------------------------------------------------------
 /// Can we eBuild on pPlot?
-bool CvPlayer::canBuild(const CvPlot* pPlot, BuildTypes eBuild, bool bTestEra, bool bTestVisible, bool bTestGold, bool bTestPlotOwner, bool bIgnoreSame) const
+bool CvPlayer::canBuild(const CvPlot* pPlot, BuildTypes eBuild, bool bTestEra, bool bTestVisible, bool bTestGold, bool bTestPlotOwner, bool bIgnoreSame, bool bIgnoreNextDoor) const
 {
-	if(pPlot && !(pPlot->CanBuildInternal(eBuild, GetID(), bTestVisible, bTestPlotOwner, bIgnoreSame)))
+	if(pPlot && !(pPlot->CanBuildInternal(eBuild, GetID(), bTestVisible, bTestPlotOwner, bIgnoreSame, bIgnoreNextDoor)))
 	{
 		return false;
 	}

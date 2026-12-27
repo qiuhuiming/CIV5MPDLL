@@ -19176,7 +19176,7 @@ int CvLuaPlayer::lGetLaborPowerTile(lua_State* L)
 	{
 		const BuildTypes eBuild = (BuildTypes)i;
 		CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
-		if(pkBuild == NULL || !CvLaborPower::IsLaborPowerBuild(eBuild) || !pPlot->canBuild(eBuild, pkPlayer->GetID(), false, false))
+		if(pkBuild == NULL || !CvLaborPower::IsLaborPowerBuild(eBuild) || (!pPlot->canBuild(eBuild, pkPlayer->GetID(), false, false) && !pLaborPower->IsBlockedNextDoor(pPlot, eBuild)))
 			continue;
 		// improvements of other civilizations
 		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());

@@ -206,6 +206,7 @@ public:
 	const char* WhyNotUndo(const Transfer& kTransfer) const;
 	const char* PreviewRoad(const std::vector<CvPlot*>& apPoints, RouteTypes eRoute, RoadPreview& kPreview) const;
 	const char* WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep) const;
+	bool IsBlockedNextDoor(const CvPlot* pPlot, BuildTypes eBuild) const;		// only by the same work on a neighboring tile that is not finished
 	BuildTypes GetWantedBuild(CvPlot* pPlot, int& iStep) const;
 	bool IsLeftAlone(const CvPlot* pPlot) const;
 	bool IsPriority(const CvCity* pCity) const;
