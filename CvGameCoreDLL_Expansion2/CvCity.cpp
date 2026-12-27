@@ -2262,6 +2262,10 @@ void CvCity::kill()
 
 	// clean up
 	PostKill(bCapital, pPlot, eOwner, iWorkPlotDistance);
+
+	// Its laborers are gone, and visitors have lost their work. Transfers do this in CvPlayer::acquireCity
+	if(GET_PLAYER(eOwner).isAlive())
+		GET_PLAYER(eOwner).GetLaborPower()->NumbersChanged();
 }
 
 //	--------------------------------------------------------------------------------
