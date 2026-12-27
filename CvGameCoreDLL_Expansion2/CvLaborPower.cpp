@@ -1353,6 +1353,8 @@ void CvLaborPower::CollectJobs(std::vector<CityJobs>& aCities, int iTurn, int iO
 	std::set<int> kOrdered;
 	for(uint i = 0; i < m_aOrders.size(); i++)
 		kOrdered.insert(m_aOrders[i].iPlot);
+	for(int i = 0; i < MAX_CIV_PLAYERS; i++)
+		if(i != m_pPlayer->GetID() && GET_PLAYER((PlayerTypes)i).isAlive()) GET_PLAYER((PlayerTypes)i).GetLaborPower()->AddOrderedSites(m_pPlayer->GetID(), kOrdered);
 	std::map<int, std::vector<int> > kArrivals;
 	for(uint i = 0; i < m_aLaborers.size(); i++)
 		if(m_aLaborers[i].iPlot >= 0) kArrivals[m_aLaborers[i].iPlot].push_back(std::max(0, m_aLaborers[i].iFree - iTurn));
@@ -1388,7 +1390,7 @@ void CvLaborPower::CollectJobs(std::vector<CityJobs>& aCities, int iTurn, int iO
 		}
 		else
 		{
-			// kOrdered already excluded every tile reserved by a player order.
+			// kOrdered already excluded every tile reserved by an order of this player or of another one.
 			j.eBuild = ChooseAutomaticBuild(pPlot, j.iStep);
 			if(j.eBuild == NO_BUILD || WhyStopped(pPlot, j.eBuild, j.iStep) != NULL)
 				continue;
@@ -2593,6 +2595,48 @@ bool CvLaborPower::IsBlockedNextDoor(const CvPlot* pPlot, BuildTypes eBuild) con
 	return !m_pPlayer->canBuild(pPlot, eBuild) && m_pPlayer->canBuild(pPlot, eBuild, false, false, true, true, false, true /*bIgnoreNextDoor*/);
 }
 
+// One tile has the laborers of one player at a time: another improvement would clear the work done so far. First come the orders of
+// the owner of the land, then the orders of others, then what laborers do by themselves. Nothing here asks who moves first in a turn
+bool CvLaborPower::IsOrderedSite(int iPlot) const
+{
+	const std::map<int, Site>::const_iterator it = m_kSites.find(iPlot);
+	return it != m_kSites.end() && (it->second.iStep == STEP_ORDER || (!IsAI() && IsClosed(it->second.iStep)));
+}
+
+// The tiles in the land of eOwner where the laborers of this player work or go by an order
+void CvLaborPower::AddOrderedSites(PlayerTypes eOwner, std::set<int>& kPlots) const
+{
+	if(IsAI() && m_aOrders.empty())
+		return;
+	for(std::map<int, Site>::const_iterator it = m_kSites.begin(); it != m_kSites.end(); ++it)
+		if(PlotOf(it->first)->getOwner() == eOwner && IsOrderedSite(it->first)) kPlots.insert(it->first);
+}
+
+// By orders of a player who neither is this one nor owns the land
+bool CvLaborPower::IsTakenByOthers(const CvPlot* pPlot) const
+{
+	for(int i = 0; i < MAX_CIV_PLAYERS; i++)
+	{
+		if(i != m_pPlayer->GetID() && i != pPlot->getOwner() && GET_PLAYER((PlayerTypes)i).isAlive() && GET_PLAYER((PlayerTypes)i).GetLaborPower()->IsOrderedSite(pPlot->GetPlotIndex()))
+			return true;
+	}
+	return false;
+}
+
+const char* CvLaborPower::WhyTaken(const CvPlot* pPlot) const
+{
+	if(pPlot->isOwned() && !IsOwnLand(pPlot))
+	{
+		const CvLaborPower* pOwner = GET_PLAYER(pPlot->getOwner()).GetLaborPower();
+		bool bOrder = pOwner->IsOrderedSite(pPlot->GetPlotIndex());
+		for(uint i = 0; i < pOwner->m_aOrders.size() && !bOrder; i++)
+			bOrder = pOwner->m_aOrders[i].iPlot == pPlot->GetPlotIndex();
+		if(bOrder)
+			return "TXT_KEY_LABOR_POWER_WHY_OWNER_ORDER";
+	}
+	return IsTakenByOthers(pPlot) ? "TXT_KEY_LABOR_POWER_WHY_TAKEN" : NULL;
+}
+
 const char* CvLaborPower::WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep) const
 {
 	if(eBuild == NO_BUILD || !m_pPlayer->canBuild(pPlot, eBuild))
@@ -2600,6 +2644,9 @@ const char* CvLaborPower::WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep
 	if(pPlot->isWater() && !CanWorkAtSea())
 		return "TXT_KEY_LABOR_POWER_WHY_NO_SEA";
 	const char* szLand = WhyNotLand(pPlot, eBuild, iStep);
+	// In own land only the roads of the computer have to ask. GetWantedBuild and CollectJobs know it for the other automatic work
+	if(szLand == NULL && (!IsOwnLand(pPlot) || (IsAI() && iStep != STEP_ORDER && IsClosed(iStep))))
+		szLand = WhyTaken(pPlot);
 	if(szLand != NULL)
 		return szLand;
 	if(IsEnemyOn(pPlot))
@@ -2626,6 +2673,8 @@ const char* CvLaborPower::WhyNotBuild(CvPlot* pPlot, BuildTypes eBuild) const
 	if(bNextDoor)
 		return "TXT_KEY_LABOR_POWER_WHY_NEXT_DOOR";
 	const char* szLand = WhyNotLand(pPlot, eBuild, STEP_ORDER);
+	if(szLand == NULL && !IsOwnLand(pPlot))
+		szLand = WhyTaken(pPlot);
 	if(szLand != NULL)
 		return szLand;
 	if(!IsOwnLand(pPlot) && (int)m_aLaborers.size() < GetNeed(pPlot, eBuild))
@@ -2699,6 +2748,8 @@ BuildTypes CvLaborPower::GetWantedBuild(CvPlot* pPlot, int& iStep) const
 	for(uint i = 0; i < m_aOrders.size(); i++)
 		if(m_aOrders[i].iPlot == pPlot->GetPlotIndex())
 			return NO_BUILD;
+	if(IsTakenByOthers(pPlot))
+		return NO_BUILD;
 	return ChooseAutomaticBuild(pPlot, iStep);
 }
 

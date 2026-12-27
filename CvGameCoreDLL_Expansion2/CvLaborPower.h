@@ -362,6 +362,10 @@ protected:
 	bool IsEnemyOn(const CvPlot* pPlot) const;
 	bool IsOwnTroopNear(const CvPlot* pPlot) const;
 	const char* WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int iStep) const;
+	bool IsOrderedSite(int iPlot) const;
+	void AddOrderedSites(PlayerTypes eOwner, std::set<int>& kPlots) const;
+	bool IsTakenByOthers(const CvPlot* pPlot) const;		// laborers of a third player are there by an order
+	const char* WhyTaken(const CvPlot* pPlot) const;
 	bool FindRoad(CvPlot* pFrom, CvPlot* pTo, RouteTypes eRoute, std::vector<int>& aiPlots) const;
 	bool NeedsRoad(const CvPlot* pPlot, RouteTypes eRoute) const;
 	RouteTypes GetUsableRoute(RouteTypes eRoute) const;
