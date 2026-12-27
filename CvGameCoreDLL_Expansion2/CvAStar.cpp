@@ -1463,7 +1463,7 @@ int PathValid(CvAStarNode* parent, CvAStarNode* node, int data, const void* poin
 	int iStartMoves = parent->m_iData1;
 	iNumTurns = parent->m_iData2;
 
-	if(CvUnitMovement::StartsNewTurn(iStartMoves))
+	if(iStartMoves == 0)
 	{
 		iNumTurns++;
 	}
@@ -1768,7 +1768,7 @@ int PathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointe
 		int iStartMoves = parent->m_iData1;
 		iTurns = parent->m_iData2;
 
-		if(CvUnitMovement::StartsNewTurn(iStartMoves))
+		if(iStartMoves == 0)
 		{
 			iTurns++;
 			iStartMoves = pCacheData->baseMoves((pToPlot->isWater() && !pToPlot->IsAllowsWalkWater()) ? DOMAIN_SEA : DOMAIN_LAND) * GC.getMOVE_DENOMINATOR();
@@ -1783,7 +1783,7 @@ int PathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointe
 		}
 		else
 		{
-			iMoves = std::min(iMoves, CvUnitMovement::MovesAfterStep(iStartMoves, kStep.m_iCost));
+			iMoves = std::min(iMoves, std::max(0, iStartMoves - kStep.m_iCost));
 		}
 	}
 
@@ -2211,7 +2211,7 @@ int IgnoreUnitsPathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const v
 		int iStartMoves = parent->m_iData1;
 		iTurns = parent->m_iData2;
 
-		if(CvUnitMovement::StartsNewTurn(iStartMoves))
+		if(iStartMoves == 0)
 		{
 			iTurns++;
 			iStartMoves = pCacheData->baseMoves((pToPlot->isWater() && !pToPlot->IsAllowsWalkWater()) ? DOMAIN_SEA : DOMAIN_LAND) * GC.getMOVE_DENOMINATOR();
@@ -2219,7 +2219,7 @@ int IgnoreUnitsPathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const v
 
 		// We can't use maxMoves, because that checks where the unit is currently, and we're plotting a path so we have to see
 		// what the max moves would be like if the unit was already at the desired location.
-		iMoves = std::min(iMoves, CvUnitMovement::MovesAfterStep(iStartMoves, GetUnitPathStep(pUnit, pFromPlot, pToPlot, false /*bZOC*/, finder).cost(pCacheData->maxMoves(), 0)));
+		iMoves = std::min(iMoves, std::max(0, iStartMoves - GetUnitPathStep(pUnit, pFromPlot, pToPlot, false /*bZOC*/, finder).cost(pCacheData->maxMoves(), 0)));
 	}
 
 	FAssertMsg(iMoves >= 0, "iMoves is expected to be non-negative (invalid Index)");
@@ -3733,7 +3733,7 @@ int TacticalAnalysisMapPathValid(CvAStarNode* parent, CvAStarNode* node, int dat
 	int iStartMoves = parent->m_iData1;
 	iNumTurns = parent->m_iData2;
 
-	if(CvUnitMovement::StartsNewTurn(iStartMoves))
+	if(iStartMoves == 0)
 	{
 		iNumTurns++;
 	}
