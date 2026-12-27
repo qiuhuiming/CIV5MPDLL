@@ -11741,7 +11741,7 @@ bool CvPlot::ChangeBuildProgressInternal(BuildTypes eBuild, int iChange, PlayerT
 				}
 				if(!eClearImprovement)
 				{
-					SetImprovementInternal(eImprovement, ePlayer, bAutomaticTerrain && eCreateItemMod == 0);
+					SetImprovementInternal(eImprovement, ePlayer, bAutomaticTerrain && eCreateItemMod < 2);
 				}
 #else
 				SetImprovementInternal(eImprovement, ePlayer, bAutomaticTerrain);

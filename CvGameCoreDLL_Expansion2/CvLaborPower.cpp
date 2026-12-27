@@ -1302,7 +1302,7 @@ bool CvLaborPower::Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int 
 	// Only an ordinary terrain job completed by the scheduler grants permission
 	// to upgrade. A manual order that takes over the same job does not.
 	const Tables& t = GetTables();
-	const bool bTerrain = bAutomatic && (eBuild == t.eFarm || eBuild == t.ePost || eBuild == t.eMine || eBuild == t.eMill)
+	const bool bTerrain = bAutomatic && (eBuild == t.eFarm || eBuild == t.ePost || eBuild == t.eMine || eBuild == t.eMill || eBuild == t.eFishery || eBuild == t.eGasRig)
 		&& eImprovement != NO_IMPROVEMENT && !GC.getImprovementInfo(eImprovement)->IsSpecificCivRequired();
 	if(!pPlot->ChangeBuildProgressInternal(eBuild, iWork, m_pPlayer->GetID(), bTerrain))
 	{
