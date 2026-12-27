@@ -1281,22 +1281,24 @@ void CvLaborPower::Work()
 }
 
 // One turn of work. The rules of a worker unit (CvUnit::build): the old improvement goes when the new
-// one begins, and one laborer counts double on the first turn. Laborers do not pay the gold (Builds.Cost)
-// and the resources that a unit needs for a build
+// one begins, and one laborer counts double on the first turn. In the land of others the old improvement
+// stays until the turn that finishes the new one: an order taken back costs the owner nothing.
+// Laborers do not pay the gold (Builds.Cost) and the resources that a unit needs for a build
 bool CvLaborPower::Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int iRate, bool bAutomatic) const
 {
 	CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
 	const ImprovementTypes eImprovement = (ImprovementTypes)pkBuild->getImprovement();
 	const RouteTypes eRoute = (RouteTypes)pkBuild->getRoute();
 	const bool bNew = pPlot->getBuildProgress(eBuild) == 0;
-	if(bNew && eImprovement != NO_IMPROVEMENT && pPlot->getImprovementType() != NO_IMPROVEMENT && !GC.getImprovementInfo(eImprovement)->IsRequiresImprovement())
+	// progress is stored in 16 bits
+	const int iLeft = std::max(1, pPlot->getBuildTime(eBuild, m_pPlayer->GetID()) - pPlot->getBuildProgress(eBuild));
+	const int iWork = std::min(WorkThisTurn(iRate, iLaborers, GetNeed(pPlot, eBuild), bNew), iLeft);
+	if((pPlot->isOwned() && !IsOwnLand(pPlot) ? iWork >= iLeft : bNew)
+		&& eImprovement != NO_IMPROVEMENT && pPlot->getImprovementType() != NO_IMPROVEMENT && !GC.getImprovementInfo(eImprovement)->IsRequiresImprovement())
 	{
 		pPlot->setImprovementType(NO_IMPROVEMENT);
 		pPlot->setRevealedImprovementType(m_pPlayer->getTeam(), NO_IMPROVEMENT);
 	}
-
-	// progress is stored in 16 bits
-	const int iWork = std::min(WorkThisTurn(iRate, iLaborers, GetNeed(pPlot, eBuild), bNew), std::max(1, pPlot->getBuildTime(eBuild, m_pPlayer->GetID()) - pPlot->getBuildProgress(eBuild)));
 	if(iWork <= 0)
 		return false;
 	// Only an ordinary terrain job completed by the scheduler grants permission
