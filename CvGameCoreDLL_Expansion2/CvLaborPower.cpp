@@ -2499,6 +2499,22 @@ int CvLaborPower::GetEnemyLandUsed(PlayerTypes eEnemy) const
 	return iUsed;
 }
 
+// A repair mends a pillaged improvement before the road. Could this player's laborers build that improvement here now?
+bool CvLaborPower::IsRepairOfBuildable(const CvPlot* pPlot) const
+{
+	if(!pPlot->IsImprovementPillaged() || pPlot->getImprovementType() == NO_IMPROVEMENT)
+		return false;
+	const Tables& t = GetTables();
+	for(uint i = 0; i < t.abWorkerBuild.size(); i++)
+	{
+		const BuildTypes eBuild = (BuildTypes)i;
+		if(t.abWorkerBuild[i] && GC.getBuildInfo(eBuild)->getImprovement() == pPlot->getImprovementType()
+			&& m_pPlayer->canBuild(pPlot, eBuild, false, false, false /*bTestGold*/, true, true /*bIgnoreSame*/))
+			return true;
+	}
+	return false;
+}
+
 // After CvPlayer::canBuild, which knows from Improvements and Builds whether an improvement may stand in this land
 const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int iStep) const
 {
@@ -2519,7 +2535,10 @@ const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int
 		return "TXT_KEY_LABOR_POWER_WHY_NOT_OWN_LAND";
 	if(!IsEnemyLand(pPlot))
 	{
-		const bool bEnter = bImprovement ? CvUnitMovement::CanEnterTerritory(CvUnitMovement::Civilian(*m_pPlayer, 1, false), pPlot->getOwner()) : IsSpecialAccess(pPlot);
+		// A repair of what the player may build here is open like the build itself, but only by an order
+		const bool bLikeBuild = bImprovement || (bRepair && iStep == STEP_ORDER && IsRepairOfBuildable(pPlot));
+		const bool bEnter = (bLikeBuild && CvUnitMovement::CanEnterTerritory(CvUnitMovement::Civilian(*m_pPlayer, 1, false), pPlot->getOwner()))
+			|| (!bImprovement && IsSpecialAccess(pPlot));
 		return bEnter ? NULL : "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
 	}
 	if(!IsOwnTroopNear(pPlot))

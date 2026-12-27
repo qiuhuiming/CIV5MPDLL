@@ -352,6 +352,7 @@ protected:
 	bool IsOwnLand(const CvPlot* pPlot) const;
 	bool IsEnemyLand(const CvPlot* pPlot) const;
 	bool IsSpecialAccess(const CvPlot* pPlot) const;
+	bool IsRepairOfBuildable(const CvPlot* pPlot) const;
 	bool CanWorkAtSea() const;
 	bool IsEnemyOn(const CvPlot* pPlot) const;
 	bool IsOwnTroopNear(const CvPlot* pPlot) const;

@@ -2746,6 +2746,12 @@ bool CvPlot::canHaveImprovement(ImprovementTypes eImprovement, TeamTypes eTeam, 
 //	--------------------------------------------------------------------------------
 bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible, bool bTestPlotOwner) const
 {
+	return CanBuildInternal(eBuild, ePlayer, bTestVisible, bTestPlotOwner, false);
+}
+
+//	--------------------------------------------------------------------------------
+bool CvPlot::CanBuildInternal(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible, bool bTestPlotOwner, bool bIgnoreSame) const
+{
 	TeamTypes eTeam = GET_PLAYER(ePlayer).getTeam();
 
 	ImprovementTypes eImprovement;
@@ -2849,7 +2855,7 @@ bool CvPlot::canBuild(BuildTypes eBuild, PlayerTypes ePlayer, bool bTestVisible,
 			}
 		}
 		// Already an improvement here
-		if(getImprovementType() != NO_IMPROVEMENT)
+		if(getImprovementType() != NO_IMPROVEMENT && !(bIgnoreSame && getImprovementType() == eImprovement))
 		{
 
 			if(GC.getImprovementInfo(getImprovementType())->IsPermanent())
