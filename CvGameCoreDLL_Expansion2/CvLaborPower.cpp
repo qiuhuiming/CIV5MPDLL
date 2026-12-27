@@ -1264,7 +1264,10 @@ bool CvLaborPower::Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int 
 	const RouteTypes eRoute = (RouteTypes)pkBuild->getRoute();
 	const bool bNew = pPlot->getBuildProgress(eBuild) == 0;
 	if(bNew && eImprovement != NO_IMPROVEMENT && pPlot->getImprovementType() != NO_IMPROVEMENT && !GC.getImprovementInfo(eImprovement)->IsRequiresImprovement())
+	{
 		pPlot->setImprovementType(NO_IMPROVEMENT);
+		pPlot->setRevealedImprovementType(m_pPlayer->getTeam(), NO_IMPROVEMENT);
+	}
 
 	// progress is stored in 16 bits
 	const int iWork = std::min(WorkThisTurn(iRate, iLaborers, GetNeed(pPlot, eBuild), bNew), std::max(1, pPlot->getBuildTime(eBuild, m_pPlayer->GetID()) - pPlot->getBuildProgress(eBuild)));
@@ -1281,9 +1284,11 @@ bool CvLaborPower::Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int 
 			pPlot->setLayoutDirty(true);
 		return false;
 	}
-	// A completed LP road has no worker unit to reveal it to the builder.
+	// No worker unit reveals to the builder what is done in fog.
 	if(eRoute != NO_ROUTE || pkBuild->IsRemoveRoute())
 		pPlot->setRevealedRouteType(m_pPlayer->getTeam(), pPlot->getRouteType());
+	if(eImprovement != NO_IMPROVEMENT)
+		pPlot->setRevealedImprovementType(m_pPlayer->getTeam(), pPlot->getImprovementType());
 	if(eImprovement != NO_IMPROVEMENT || eRoute != NO_ROUTE)
 		m_pPlayer->changeTotalImprovementsBuilt(1);
 	return true;
