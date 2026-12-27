@@ -89,9 +89,6 @@
     <ClCompile Include="CvLaborPower.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="CvLaborPowerRoutes.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="CvCityAI.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -659,9 +656,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvLaborPower.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="CvLaborPowerRoutes.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvCityAI.h">

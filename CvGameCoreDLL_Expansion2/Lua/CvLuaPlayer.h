@@ -1637,10 +1637,7 @@ protected:
 	LUAAPIEXTN(LaborPowerCancel, bool, iX, iY);
 	LUAAPIEXTN(LaborPowerLeaveAlone, bool, iX, iY, bLeave);
 	LUAAPIEXTN(LaborPowerMove, bool, iX, iY, iRoad, iMove);
-	LUAAPIEXTN(LaborPowerPriority, bool, iCity, bPriority);
-	LUAAPIEXTN(LaborPowerLock, bool, iCity, bLocked);
-	LUAAPIEXTN(LaborPowerTransfer, int, iFrom, iTo);
-	LUAAPIEXTN(LaborPowerUndoTransfer, bool, iTransfer);
+	LUAAPIEXTN(LaborPowerTransfer, int, iFrom, iTo, iCount);
 	LUAAPIEXTN(LaborPowerPlanRoad, int, eRoute, bUrgent, iX1, iY1, iX2, iY2);
 	LUAAPIEXTN(LaborPowerCancelRoad, bool, iRoad);
 	LUAAPIEXTN(LaborPowerRefresh, void);
@@ -1654,10 +1651,9 @@ protected:
 	LUAAPIEXTN(GetLaborPowerTile, table, iX, iY);
 	LUAAPIEXTN(GetLaborPowerCity, table, iCity);
 	LUAAPIEXTN(GetLaborPowerCities, table);
-	LUAAPIEXTN(GetLaborPowerTravel, table, iFrom, iTo);
-	LUAAPIEXTN(GetLaborPowerTrips, table);
 	LUAAPIEXTN(GetLaborPowerTransfers, table);
-	LUAAPIEXTN(GetLaborPowerTransferCheck, table, iFrom, iTo);
+	LUAAPIEXTN(GetLaborPowerTransferCheck, table, iFrom, iTo, iCount);
+	LUAAPIEXTN(GetLaborPowerTransferCities, table);
 	LUAAPIEXTN(GetLaborPowerTraining, table, iCity);
 	LUAAPIEXTN(GetLaborPowerUnit, int);
 	LUAAPIEXTN(CanReturnCityToVassal, bool, pCity);

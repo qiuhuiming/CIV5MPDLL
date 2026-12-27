@@ -10,9 +10,8 @@ class CvUnit;
 
 // Labor Power takes the place of worker units when a game is set up with GAMEOPTION_SP_CITY_CREWS.
 // Every city stores a number of laborers (CvCity::GetLaborPower). It grows with the size level of the city, by training and
-// by transfers, and a cap for each size level limits it. The laborers improve land by themselves, build the roads
-// that the player plans and carry out the player's orders. Cities that are connected to the capital share
-// their laborers. Travel follows the fastest legal city route. Visitors without work go home.
+// by transfers, and a cap for each size level limits it. The laborers do the work of their own city: they improve its land
+// by themselves, build the roads that the player plans and carry out the player's orders. Only the player moves them to another city.
 // Everything here runs in the game core in the same way on every machine of a multiplayer game.
 // The numbers are the LABOR_POWER_ rows of Defines and the table CityScale_LaborPowerCap. Technologies, policies, buildings
 // and traits change them by the rows of LaborPower_Bonuses. Nothing of that is saved: it is added up from what the player has.
@@ -31,7 +30,7 @@ public:
 		STEP_RESOURCE = 40,			// luxuries and strategic resources
 		STEP_REST = 50,
 		STEP_CLEAR = 60,			// city-states: farms in place of jungle, for laborers without other work
-		STEP_SEA = 70,				// water without a resource: only for laborers of the city itself without other work
+		STEP_SEA = 70,				// water without a resource, for laborers without other work
 		NO_STEP = 99
 	};
 
@@ -41,38 +40,31 @@ public:
 		BONUS_SPEED,
 		BONUS_NEW_CITY_SPEED,
 		BONUS_AT_SEA,
-		BONUS_COAST_SHARES,
 		BONUS_CAP,
 		BONUS_TRAINING_COST,
 		BONUS_NEED_UNOWNED,
 		BONUS_NEED_ENEMY,
 		BONUS_TRANSFER_TURNS,
 		BONUS_ENEMY_LAND_PER_UNIT,
-		BONUS_LAND_MOVES,
-		BONUS_SEA_MOVES,
 		NUM_BONUS_KINDS
 	};
 
 	struct Laborer
 	{
-		int iHome;		// city that the laborer belongs to: it is one of the number that the city stores
-		int iAt;		// city that it works for now
-		int iFree;		// first turn on which it can work: it travels or is missing until then
+		int iCity;		// it is one of the number that this city stores
 		int iPlot;		// its site, or -1
-		int iLast;		// tile outside of a city where it stands, or -1
-		int iWait;		// last turn on which it waits there for an order
-		bool bLost;		// missing until iFree, not travelling
-		int iDepart;	// first turn of its last trip, and where it came from
-		int iFromAt, iFromLast;
-		int iBlocked;	// first turn waiting for this route to reopen, or -1
-		int Ready() const { return iBlocked < 0 ? iFree : MAX_INT; }
-		bool Travelling() const { return iDepart >= 0 && iFromAt != iAt; }
+		int iFree;		// first turn on which it can work: until then it is missing, or on the way to or from a tile outside of own land
+		int iDepart;	// turn on which it sets off to its site, or -1
+		int iStand;		// tile where its last work ended if that was a road or outside of own land, or -1: the next way begins there
+		int iWait;		// last turn on which it waits there for an order, or -1 in own land
+		bool bLost;		// missing until iFree
 	};
 
 	struct Site
 	{
 		BuildTypes eBuild;
 		int iStep;
+		int iCity;		// all laborers on it belong to this city
 	};
 
 	struct Order
@@ -94,21 +86,13 @@ public:
 		const char* szStopped;
 	};
 
-	// A laborer that the player sends to another city. It belongs to no city until it is there
+	// Laborers that the player sends to another city. They belong to no city until they are there
 	struct Transfer
 	{
-		int iID;
-		int iFrom;		// city that gave it, or -1 after the city was lost
+		int iFrom;
 		int iTo;
-		int iTurn;		// turn of the order: until it ends the player can take it back
+		int iCount;
 		int iArrival;
-		int iBefore;	// laborers of the giver before, with those on the way to it
-		bool bBack;		// the city that should get it was lost
-		Laborer kOrigin;	// physical location and any unfinished trip at the time of the order
-		int iStart;		// first turn of the leg from kOrigin.iAt to iTo
-		int iBlocked;
-		int iModifier;	// legacy TRANSFER_TURNS rows, fixed when the order is placed
-		bool Blocked() const { return iBlocked >= 0 || kOrigin.iBlocked >= 0; }
 	};
 
 	// Roads and orders for tiles outside of own land in one list, the first one gets its laborers first
@@ -122,12 +106,6 @@ public:
 	};
 	enum Move { MOVE_TOP = -2, MOVE_UP = -1, MOVE_DOWN = 1, MOVE_BOTTOM = 2 };
 
-	struct Available
-	{
-		int iCity;			// where the laborer is now
-		int iTurns;			// until it can begin
-	};
-
 	struct RoadPreview
 	{
 		std::vector<int> aiPlots;
@@ -139,20 +117,19 @@ public:
 		PlayerTypes eEnemy;	// first enemy whose land the road crosses
 	};
 
-	// Work that waits in a city
+	// Tiles of a city where nobody works yet: what laborers would do by themselves, and orders that could go on
 	struct Waiting
 	{
 		int iAll, iRepair, iNewLand, iLocked, iWorked, iResource, iRest;
 		int iSea;		// those of the rest that are water without a resource
+		int iOrders;	// not in iAll
 	};
 
-	// Laborers of a city: those that belong to it are working, idle, on the way or missing
+	// Laborers of a city: working, idle, on the way or missing. And those that other cities sent to it
 	struct CityCount
 	{
 		int iLaborers, iWorking, iIdle, iTravelling, iMissing;
-		int iAway;					// of these, at another city
-		int iHelpers;				// of other cities, here
-		int iIncoming, iOutgoing;	// transfers
+		int iIncoming;
 	};
 
 	CvLaborPower();
@@ -174,8 +151,8 @@ public:
 	// The numbers of this player, with all bonuses. Nothing else reads the Defines
 	int Sum(BonusKind eKind, BuildTypes eBuild = NO_BUILD) const;		// all rows of a kind whose source the player has
 	int GetTrainingCost() const;
-	int GetLocalTravelTurns() const;				// legacy travel for local work outside the borders
-	int GetTravelTurns(int iFrom, int iTo, int& iFromPort, int& iToPort) const;
+	int GetTravelTurns() const;				// to a tile outside of own land and back
+	int GetTransferTurns() const;			// to another city
 	int GetMaxOnTile() const;
 	int GetNeedOutside(bool bEnemy, bool bRepair) const;	// laborers for a tile outside of own land
 	int GetEnemyLandPerUnit() const;		// laborers in enemy land for each unit there
@@ -184,7 +161,6 @@ public:
 	int GetMaxDistanceOutside() const;
 	int GetRoadStepTiles() const;
 	int GetLostOnSiteTurns() const;
-	int GetLostWithCityTurns() const;
 	int GetAIBonusShare() const;
 
 	void DoTurn();
@@ -195,49 +171,44 @@ public:
 	bool CancelOrder(CvPlot* pPlot);
 	bool LeaveAlone(CvPlot* pPlot, bool bLeave);
 	bool MoveOrder(CvPlot* pPlot, int iRoad, int iMove);		// the order for a tile, or a road if iRoad is not -1
-	bool SetPriority(CvCity* pCity, bool bPriority);
-	bool SetLocked(CvCity* pCity, bool bLocked);		// its laborers work only on its own tiles
-	int SendLaborer(CvCity* pFrom, CvCity* pTo);		// ID of the transfer or -1
-	bool UndoTransfer(int iID);							// -1: the last one
+	bool SendLaborers(CvCity* pFrom, CvCity* pTo, int iCount);
 	int PlanRoad(const std::vector<CvPlot*>& apPoints, RouteTypes eRoute, bool bUrgent);		// ID or -1
 	bool CancelRoad(int iID);
 
 	// Questions of the screen. The texts are keys, NULL means that nothing is in the way
 	const char* WhyNotBuild(CvPlot* pPlot, BuildTypes eBuild) const;
-	const char* WhyNotTransfer(const CvCity* pFrom, const CvCity* pTo, int* piTurns = NULL, int* piCity = NULL, int* piLaborer = NULL) const;		// without pTo only the giver is checked
-	const char* WhyNotUndo(const Transfer& kTransfer) const;
+	const char* WhyNotTransfer(const CvCity* pFrom, const CvCity* pTo, int iCount) const;		// with NULL for one city only the other is checked
 	const char* PreviewRoad(const std::vector<CvPlot*>& apPoints, RouteTypes eRoute, RoadPreview& kPreview) const;
 	const char* WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep) const;
 	bool IsBlockedNextDoor(const CvPlot* pPlot, BuildTypes eBuild) const;		// only by the same work on a neighboring tile that is not finished
 	BuildTypes GetWantedBuild(CvPlot* pPlot, int& iStep) const;
 	bool IsLeftAlone(const CvPlot* pPlot) const;
-	bool IsPriority(const CvCity* pCity) const;
-	bool IsLocked(int iCity) const;
-	bool IsInPool(const CvCity* pCity) const;			// does the city share laborers with the capital?
-	int CountPool() const;
 	int GetOrderCity(const Order& kOrder) const;		// whose list, -1 for the one of the roads
-	void GetOrdersOf(int iCity, std::vector<int>& aiOrders) const;		// places in GetOrders(), the first one of the list first
+	void GetLists(std::map<int, std::vector<int> >& kLists) const;		// city or -1 -> places in GetOrders(), the first one of the list first
 	void GetQueue(std::vector<QueueItem>& aQueue) const;				// the list of the roads
+	CvCity* GetGoal(const Transfer& kTransfer) const;		// where the laborers arrive: the giver if the city was lost, NULL if both were
 	int GetIncoming(int iCity) const;
 	int GetRoom(const CvCity* pCity) const;				// laborers that can still come, below 0 above the cap
-	void GetAvailable(CvPlot* pPlot, std::vector<Available>& aLaborers) const;		// for a tile of a city, those that would come
+	int GetToGive(const CvCity* pCity) const;			// most laborers that the city can send now
+	int CountWorkingToSend(const CvCity* pCity, int iCount) const;		// of iCount that leave, those who have work now
+	void GetAvailable(const CvCity* pCity, CvPlot* pPlot, BuildTypes eBuild, std::vector<int>& aiTurns) const;		// turns until each laborer of the city can begin that would come for an order
 	int GetTurnsWith(CvPlot* pPlot, BuildTypes eBuild, std::vector<int> aiArrival, int iStart) const;	// arrival: turns until a laborer can begin
 	int GetRate(BuildTypes eBuild, const CvCity* pCity, int iTurn) const;
 	int GetTurns(CvPlot* pPlot, BuildTypes eBuild, int iLaborers) const;
 	int GetNeed(const CvPlot* pPlot, BuildTypes eBuild) const;						// laborers before work goes on
-	int GetSiteTurnsLeft(int iPlot) const;
+	int GetSiteTurnsLeft(int iPlot) const;		// -1 while nobody works there
 	void GetSiteLaborers(int iPlot, int iTurn, int& iWorking, int& iComing, int& iArrival) const;	// iWorking: can work on iTurn
 	int GetEnemyLandCap(PlayerTypes eEnemy) const;
 	int GetEnemyLandUsed(PlayerTypes eEnemy) const;
 	void CountLaborers(std::map<int, CityCount>& kCities) const;		// all cities at once
-	Waiting CountWaiting(const CvCity* pCity) const;
+	void CountWaiting(std::map<int, Waiting>& kCities, int iOnlyCity = -1) const;
 	bool SuggestRoad(CvCity* pCity, CvPlot*& pFrom, RoadPreview& kPreview) const;	// to the nearest connected city
 	const std::set<int>& GetLeftAlone() const { return m_kLeftAlone; }
 	bool IsNeedsRoad(int iPlot, RouteTypes eRoute) const;
 	BuildTypes GetRoadBuild(const CvPlot* pPlot, RouteTypes eRoute) const;		// a new road, or the repair of an old one
-	CvCity* GetSiteCity(const CvPlot* pPlot) const;
+	CvCity* GetSiteCity(const CvPlot* pPlot) const;		// the one that can work the tile, or the nearest
+	const CvCity* GetSupplier(const CvPlot* pPlot, BuildTypes eBuild, const char** pszWhy = NULL) const;		// the one whose laborers do the work, or NULL
 
-	const std::vector<Laborer>& GetLaborers() const { return m_aLaborers; }
 	const std::map<int, Site>& GetSites() const { return m_kSites; }
 	const std::vector<Order>& GetOrders() const { return m_aOrders; }
 	const std::vector<RoadPlan>& GetRoads() const { return m_aRoads; }
@@ -264,7 +235,6 @@ public:
 	CvPlot* FinishRewardPlot(const CvPlot* pNear);
 
 protected:
-	struct Dispatch;
 	struct Job
 	{
 		CvPlot* pPlot;
@@ -277,17 +247,11 @@ protected:
 		bool bRepair;
 		bool operator<(const Job& other) const;
 	};
-	struct CityJobs
-	{
-		CvCity* pCity;
-		int iID;
-		bool bPool;
-		std::vector<Job> aJobs;
-	};
+	typedef std::map<int, std::vector<Job> > CityJobs;		// city -> its automatic work, the first one first
 	struct Candidate
 	{
-		bool bOrder;		// works on another order
-		int iTurns, iStep, iPosition, iLaborer, iTo;
+		int iPlace;		// of the order that it works on, or -1
+		int iTurns, iStep, iLaborer;
 		bool operator<(const Candidate& other) const;
 	};
 	struct RoadTile
@@ -297,58 +261,47 @@ protected:
 		bool operator<(const RoadTile& other) const;
 	};
 
-	enum Source { FROM_ALL, FROM_OWN, FROM_OTHERS };		// laborers of the city whose list it is, or of the others
 	struct Position
 	{
-		int iCity, iPlace;		// list and place in it
+		int iList, iPlace;		// iList: city, or -1 for the list of the roads
 	};
+	typedef std::map<int, Position> Positions;		// tile of an order or an urgent road -> its place
 
 	bool IsAI() const;
 	void RemoveWorkers();
-	void UpdateLaborers(int iTurn);
+	void UpdateTransfers();
+	void UpdateNumbers();
+	void UpdateLaborers();
 	void UpdateSites(bool bWork);
 	void Assign(int iTurn);
 	void Work();
-	void CollectJobs(std::vector<CityJobs>& aCities, int iTurn, int iOnlyCity = -1) const;
-	void AssignLocal(Dispatch& kPlan, std::vector<CityJobs>& aCities, int iLow, int iHigh, int iTurn);
-	void AssignPool(Dispatch& kPlan, std::vector<CityJobs>& aCities, int iLow, int iHigh, int iTurn);
-	void AssignPriority(Dispatch& kPlan, std::vector<CityJobs>& aCities, int iTurn);
-	void AssignOrders(Dispatch& kPlan, int iTurn);
-	void AssignOrder(Dispatch& kPlan, const Order& kOrder, int iCity, int iPlace, Source eSource, int iTurn, const std::map<int, Position>& kPositions);
-	void AssignQueue(Dispatch& kPlan, int iTurn, const std::map<int, Position>& kPositions);
-	void SendHome(Dispatch& kPlan, int iTurn);
-	void UpdateTransfers(int iTurn, Dispatch& kPlan);
-	void UpdateLeg(Dispatch& kPlan, int iTurn, int iFrom, int iTo, int& iStart, int& iArrival, int& iBlocked, int iModifier = 0) const;
-	void UpdateTrip(Dispatch& kPlan, Laborer& c, int iTurn) const;
 	bool Done();				// after an order that changed something
-	void AssignRoads(Dispatch& kPlan, int iTurn);
-	void AssignTiles(Dispatch& kPlan, std::vector<RoadTile>& aTiles, bool bUrgent, int iTurn, int iPosition, bool bOne, const std::map<int, Position>& kPositions);
+	void CollectJobs(CityJobs& kJobs, int iTurn, int iOnlyCity = -1) const;
+	void AssignJobs(CityJobs& kJobs, int iLow, int iHigh, int iTurn);
+	void AssignOrders(int iTurn);
+	void AssignOrder(const Order& kOrder, int iCity, int iPlace, int iTurn, const Positions& kPositions);
+	void AssignQueue(int iTurn, const Positions& kPositions);
+	void AssignRoads(int iTurn);
+	void AssignTiles(std::vector<RoadTile>& aTiles, bool bUrgent, int iTurn, int iPosition, bool bOne, const Positions& kPositions);
+	bool AssignCrew(CvPlot* pPlot, BuildTypes eBuild, int iStep, bool bInterrupt, int iTurn, int iPosition, const Positions& kPositions);
 	void CollectAIRoads(std::vector<RoadTile>& aTiles) const;
 	void RankRoad(const RoadPlan& kPlan, std::vector<RoadTile>& aTiles) const;
-	bool AssignLaborers(Dispatch& kPlan, CvPlot* pPlot, BuildTypes eBuild, int iStep, bool bInterrupt, int iTurn, int iPosition, const std::map<int, Position>& kPositions);
-	void CollectCandidates(Dispatch& kPlan, const CvPlot* pPlot, const CvCity* pSiteCity, bool bInterrupt, int iTurn, int iList, int iPosition, Source eSource, const std::map<int, Position>& kPositions, std::vector<Candidate>& aCandidates) const;
-	void GetPositions(std::map<int, Position>& kPositions) const;
-	void Support(Dispatch& kPlan, Job& kJob, int iCity, int iTurn, const std::vector<Candidate>& aCandidates, int iCap);
-	bool MayTurnTo(const Dispatch& kPlan, int iLaborer, const Job& kJob, int iCity) const;
-	int FinishDelay(int iPlot, int iTurn) const;
-	void StartSite(Job& kJob, int iLaborer, int iCity, int iTurn, int iTurns);
+	void CollectCandidates(int iCity, const CvPlot* pPlot, bool bInterrupt, int iTurn, int iList, int iPosition, const Positions& kPositions, std::vector<Candidate>& aCandidates) const;
+	void GetPositions(Positions& kPositions) const;
 	bool IsWorthIt(const Job& kJob, int iTurns, int iTurn) const;		// is there room for one more laborer who saves a turn?
-	bool MayWorkOn(const Laborer& kLaborer, int iCity) const;		// locked laborers stay on the tiles of their city. -1: land outside
-	int FindLaborerToSend(int iCity, int iTo, int& iTurns) const;
-	void UpdateNumbers();
-	int GetNextRank() const;
-	int GetWaitingJobs(const CityJobs& kCity, int iLow, int iHigh) const;
-	bool IsPoolInReach(const CvPlot* pPlot) const;
-	bool IsInReach(const CvPlot* pFrom, const CvPlot* pPlot, int iRange) const;
-	int GetTravel(Dispatch& kPlan, const Laborer& kLaborer, const CvPlot* pPlot, const CvCity* pSiteCity, bool bPoolInReach, int& iTo) const;
-	bool IsLeaving(const Laborer& kLaborer) const;		// sets off when this turn ends, so it can still be called back
-	void Give(int iLaborer, int iPlot);
-	void Depart(Laborer& kLaborer, int iCity, int iTurn, int iTurns) const;
-	void Recall(Laborer& kLaborer) const;
+	int GetStep(const Laborer& kLaborer) const;		// NO_STEP without a site
+	bool IsIdle(const Laborer& kLaborer, int iTurn) const;
+	bool HasIdle(int iTurn, int iOnlyCity = -1) const;
+	void StartSite(Job& kJob, int iLaborer, int iTurn, int iTurns);
+	void Leave(Laborer& kLaborer) const;
+	void Release(int iLaborer);
 	void DropSite(int iPlot);
-	bool IsAtEmptySea(const Laborer& kLaborer) const;
-	bool IsBeginningNextDoor(const Job& kJob) const;
 	void LoseSite(int iPlot);
+	void ChooseToSend(int iCity, int iCount, std::vector<int>& aiLaborers) const;
+	int GetNextRank() const;
+	bool IsInReach(const CvPlot* pFrom, const CvPlot* pPlot, int iRange) const;
+	int GetTravel(const Laborer& kLaborer, const CvPlot* pPlot) const;
+	bool IsBeginningNextDoor(const Job& kJob) const;
 	BuildTypes ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const;
 	BuildTypes GetUniqueBuild(CvPlot* pPlot, ResourceTypes eResource) const;
 	bool Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int iRate, bool bAutomatic) const;
@@ -369,7 +322,6 @@ protected:
 	bool FindRoad(CvPlot* pFrom, CvPlot* pTo, RouteTypes eRoute, std::vector<int>& aiPlots) const;
 	bool NeedsRoad(const CvPlot* pPlot, RouteTypes eRoute) const;
 	RouteTypes GetUsableRoute(RouteTypes eRoute) const;
-	int FindCity(const std::vector<CityJobs>& aCities, int iID) const;
 
 	CvPlayer* m_pPlayer;
 	std::vector<Laborer> m_aLaborers;
@@ -377,11 +329,8 @@ protected:
 	std::vector<Order> m_aOrders;
 	std::vector<RoadPlan> m_aRoads;
 	std::vector<Transfer> m_aTransfers;
-	std::set<int> m_kPriority;		// cities whose work comes before that of the others
-	std::set<int> m_kLocked;		// cities whose laborers do not leave
 	std::set<int> m_kLeftAlone;		// tiles that laborers do not touch by themselves
 	int m_iNextRoad;
-	int m_iNextTransfer;
 	bool m_bCapitalBonus;			// the first capital got its laborer
 };
 

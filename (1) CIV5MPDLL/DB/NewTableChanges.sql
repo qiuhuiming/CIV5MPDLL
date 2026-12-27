@@ -438,14 +438,12 @@ create table LaborPower_UniqueBuilds (
 --   SPEED					percent, for all builds or only for BuildType
 --   NEW_CITY_SPEED			percent, in cities that the player got in the last LABOR_POWER_NEW_CITY_TURNS turns
 --   AT_SEA					1: laborers improve water tiles. Without any row of this kind everybody can
---   COAST_SHARES			1: cities at the coast share laborers without a road or harbor
 --   CAP					laborers more in every city
 --   TRAINING_COST			percent, -20 is cheaper
 --   NEED_UNOWNED			laborers more for a tile outside of own land, -1 is one less
 --   NEED_ENEMY				the same for a tile in enemy land
 --   TRANSFER_TURNS			turns more to another city, -1 is one less
 --   ENEMY_LAND_PER_UNIT	laborers more in enemy land for each unit there
---   LAND_MOVES, SEA_MOVES	extra movement points per turn, separate from construction speed
 create table LaborPower_Bonuses (
 	SourceType text not null,
 	Kind text not null,
@@ -459,12 +457,11 @@ INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ON_NEUTRAL_TILE', 2);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ON_ENEMY_ROAD', 4);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ON_ENEMY_REPAIR', 2);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_PER_UNIT_IN_ENEMY_LAND', 2);
-INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRAVEL_TURNS', 1);	-- local movement to and from outside work only
-INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ROAD_STEP_TILES', 3);	-- laborers go on with a road this far away at once
-INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRANSFER_TURNS', 3);	-- retained for older clients. New transfers use the city route
+INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRAVEL_TURNS', 1);	-- to a tile outside of own land and back
+INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ROAD_STEP_TILES', 3);	-- a tile outside this near takes no travel
+INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRANSFER_TURNS', 1);	-- from one city to another, 0: at once
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WAIT_OUTSIDE_TURNS', 2);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_LOST_ON_SITE_TURNS', 5);
-INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_LOST_WITH_CITY_TURNS', 10);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_DISTANCE_OUTSIDE', 30);	-- tiles from a city, for roads and land outside
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_NEW_CITY_TURNS', 15);
 -- The most laborers that a city of this size can have, with those on the way to it
