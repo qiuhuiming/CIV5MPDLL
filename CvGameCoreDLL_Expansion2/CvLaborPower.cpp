@@ -833,7 +833,6 @@ void CvLaborPower::UpdateLaborers()
 			if((c.iPlot >= 0) != (iPass == 0) || it == kOpen.end() || it->second <= 0)
 				continue;
 			it->second--;
-			c.bLost = c.bLost && c.iFree > Now();
 			aKept.push_back(c);
 			if(c.iPlot >= 0)
 				kManned.insert(c.iPlot);
@@ -930,7 +929,12 @@ void CvLaborPower::Assign(int iTurn)
 	// Work on empty water is only for idle people. They count as idle here, and
 	// those that nothing else needs go on with it at the end. The work done stays.
 	for(uint i = 0; i < m_aLaborers.size(); i++)
-		if(GetStep(m_aLaborers[i]) == STEP_SEA) DropSite(m_aLaborers[i].iPlot);
+	{
+		Laborer& c = m_aLaborers[i];
+		if(GetStep(c) == STEP_SEA)
+			DropSite(c.iPlot);
+		c.bLost = c.bLost && c.iFree > iTurn;		// back again
+	}
 
 	AssignOrders(iTurn);
 
@@ -2168,12 +2172,11 @@ const CvCity* CvLaborPower::GetSupplier(const CvPlot* pPlot, BuildTypes eBuild, 
 {
 	if(IsOwnLand(pPlot))
 		return GetSiteCity(pPlot);
-	const int iNeed = GetNeed(pPlot, eBuild);
 	const std::map<int, Site>::const_iterator it = m_kSites.find(pPlot->GetPlotIndex());
 	const CvCity* pBest = it != m_kSites.end() && it->second.eBuild == eBuild ? m_pPlayer->getCity(it->second.iCity) : NULL;
-	if(pBest != NULL && pBest->GetLaborPower() >= iNeed)
+	if(pBest != NULL)
 		return pBest;
-	pBest = NULL;
+	const int iNeed = GetNeed(pPlot, eBuild);
 	int iBest = MAX_INT;
 	bool bInReach = false;
 	int iLoop;
