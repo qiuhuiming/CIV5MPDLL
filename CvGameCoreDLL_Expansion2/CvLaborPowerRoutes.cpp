@@ -144,7 +144,8 @@ void CvLaborPowerRoutes::Init()
 	m_aTiles.assign(GC.getMap().numPlots(), Tile());
 	int iPorts = 0;
 	int iLoop;
-	for(const CvCity* p = kTeam.canEmbark() ? m_kPlayer.firstCity(&iLoop) : NULL; p; p = m_kPlayer.nextCity(&iLoop))
+	const bool bEmbark = kTeam.canEmbark() || m_kPlayer.GetPlayerTraits()->IsEmbarkedAllWater();
+	for(const CvCity* p = bEmbark ? m_kPlayer.firstCity(&iLoop) : NULL; p; p = m_kPlayer.nextCity(&iLoop))
 	{
 		if(p->isCoastal() && !PortBlocked(*p))
 		{

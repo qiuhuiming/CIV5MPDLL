@@ -125,8 +125,8 @@ public:
 	int getRouteMovementChanges(RouteTypes) const { return 0; }
 
 	bool isEmbarked() const { return m_kCivilian.bEmbarked; }
-	bool CanEverEmbark() const { return GET_TEAM(m_eTeam).canEmbark(); }
-	bool IsEmbarkAllWater() const { return false; }
+	bool CanEverEmbark() const { return GET_TEAM(m_eTeam).canEmbark() || IsEmbarkAllWater(); }
+	bool IsEmbarkAllWater() const { return GET_PLAYER(m_ePlayer).GetPlayerTraits()->IsEmbarkedAllWater(); }
 	bool IsEmbarkDeepWater() const { return false; }
 	bool IsImmobile() const { return false; }
 	bool IsHoveringUnit() const { return false; }
