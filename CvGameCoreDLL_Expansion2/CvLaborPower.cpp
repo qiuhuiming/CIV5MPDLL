@@ -2322,6 +2322,31 @@ void CvLaborPower::UnitEntered(const CvUnit* pUnit, const CvPlot* pPlot)
 	}
 }
 
+// What the player wanted for a tile of a city ends with the tile. An order for land outside comes after the
+// loss and stays, and so do the plans of roads that cross the tile
+void CvLaborPower::PlotLost(int iPlot)
+{
+	if(!IsEnabled())
+		return;
+	bool bChanged = m_kLeftAlone.erase(iPlot) > 0;
+	for(uint i = 0; i < m_aOrders.size(); i++)
+	{
+		if(m_aOrders[i].iPlot != iPlot)
+			continue;
+		m_aOrders.erase(m_aOrders.begin() + i);
+		bChanged = true;
+		break;
+	}
+	const std::map<int, Site>::const_iterator it = m_kSites.find(iPlot);
+	if(it != m_kSites.end() && it->second.iStep != STEP_URGENT_ROAD && it->second.iStep != STEP_ROAD)
+	{
+		DropSite(iPlot);
+		bChanged = true;
+	}
+	if(bChanged)
+		Changed();
+}
+
 //	--------------------------------------------------------------------------------
 //	Rules
 //	--------------------------------------------------------------------------------

@@ -165,6 +165,7 @@ public:
 	static void ResetTables();
 	static void LoadBonuses();						// with the other data of the database
 	static void UnitEntered(const CvUnit* pUnit, const CvPlot* pPlot);
+	void PlotLost(int iPlot);						// the tile was land of this player until now
 	static int GetLevel(const CvCity* pCity);		// place of its size among the size levels, from 1
 	static int GetCap(const CvCity* pCity);			// most laborers for a city of its size
 

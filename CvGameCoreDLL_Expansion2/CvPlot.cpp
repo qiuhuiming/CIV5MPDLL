@@ -6347,6 +6347,11 @@ void CvPlot::setOwner(PlayerTypes eNewValue, int iAcquiringCityID, bool bCheckUn
 				verifyUnitValidPlot();
 			}
 
+			if(eOldOwner != NO_PLAYER)
+			{
+				GET_PLAYER(eOldOwner).GetLaborPower()->PlotLost(GetPlotIndex());
+			}
+
 			if(GC.getGame().isDebugMode())
 			{
 				auto_ptr<ICvPlot1> pDllPlot = GC.WrapPlotPointer(this);
