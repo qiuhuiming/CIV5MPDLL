@@ -176,7 +176,8 @@ bool IsLinked(CvCity* pCity)
 struct CvLaborPower::Dispatch
 {
 	CvLaborPowerRoutes routes;
-	std::map<int, int> incoming;	// index of someone still on the way -> former work site
+	struct Former { int iPlot, iStep; };
+	std::map<int, Former> incoming;	// index of someone still on the way -> former work site
 	std::map<int, int> next;	// a projected worker can succeed only one current job
 	explicit Dispatch(const CvLaborPower& lp) :
 		routes(*lp.m_pPlayer, std::max(1, s_iLandMoves + lp.Sum(BONUS_LAND_MOVES)),
@@ -1118,7 +1119,11 @@ void CvLaborPower::Assign(int iTurn)
 			if(c.iPlot >= 0 && (bPending || c.iBlocked >= 0 || IsOwnLand(PlotOf(c.iPlot))))
 			{
 				if(!bPending && c.iBlocked < 0)
-					kPlan.incoming[(int)i] = c.iPlot;
+				{
+					const std::map<int, Site>::const_iterator it = m_kSites.find(c.iPlot);
+					const Dispatch::Former kFormer = {c.iPlot, it == m_kSites.end() ? NO_STEP : it->second.iStep};
+					kPlan.incoming[(int)i] = kFormer;
+				}
 				Give(i, -1);		// no seat until the comparison below
 			}
 		}
@@ -1985,6 +1990,19 @@ int CvLaborPower::FinishDelay(int iPlot, int iTurn) const
 	return GetTurnsWith(PlotOf(iPlot), it->second.eBuild, aiArrival, iTurn);
 }
 
+// Someone on the way keeps its site while that still needs it. An order or more important work of the same
+// city may take it instead of one more helper. A lock permits the original trip and job, never a second one
+bool CvLaborPower::MayTurnTo(const Dispatch& kPlan, int iLaborer, const Job& j, int iCity) const
+{
+	const std::map<int, Dispatch::Former>::const_iterator it = kPlan.incoming.find(iLaborer);
+	const Laborer& c = m_aLaborers[iLaborer];
+	if(it == kPlan.incoming.end() || c.iAt != iCity || c.iPlot >= 0)
+		return false;
+	if(it->second.iPlot == j.iPlot)
+		return true;
+	return MayWorkOn(c, iCity) && (j.iStep == STEP_ORDER || j.iStep < it->second.iStep || m_kSites.count(it->second.iPlot));
+}
+
 // Compare complete crews, not single additions to a half-empty forecast.
 // For each number of people from each source the earliest arrivals are
 // optimal. Enumerate those short prefixes in order of preference. A tie
@@ -1997,8 +2015,8 @@ void CvLaborPower::Support(Dispatch& kPlan, Job& j, int iCity, int iTurn, const 
 		return;
 	if(aCandidates.empty())
 	{
-		std::map<int, int>::const_iterator it = kPlan.incoming.begin();
-		while(it != kPlan.incoming.end() && it->second != j.iPlot) ++it;
+		std::map<int, Dispatch::Former>::const_iterator it = kPlan.incoming.begin();
+		while(it != kPlan.incoming.end() && !MayTurnTo(kPlan, it->first, j, iCity)) ++it;
 		if(it == kPlan.incoming.end())
 			return;
 	}
@@ -2024,11 +2042,9 @@ void CvLaborPower::Support(Dispatch& kPlan, Job& j, int iCity, int iTurn, const 
 		if(c.iAt != iCity || c.iPlot == j.iPlot || c.iBlocked >= 0 || c.iWait >= iTurn ||
 			offered.count(n) || kPlan.next.count(n))
 			continue;
-		const std::map<int, int>::const_iterator it = kPlan.incoming.find(n);
-		if(it != kPlan.incoming.end() && c.iPlot < 0)
+		if(kPlan.incoming.count(n) && c.iPlot < 0)
 		{
-			// A lock permits the original trip and job, never a second one.
-			if(it->second == j.iPlot)
+			if(MayTurnTo(kPlan, (int)n, j, iCity))
 				aComing.push_back(Arrival(c.iFree - iTurn, (int)n));
 			continue;
 		}
@@ -3424,7 +3440,14 @@ void CvLaborPower::GetAvailable(CvPlot* pPlot, std::vector<Available>& aLaborers
 			if(!pCity || c.iAt != iCity || !MayWorkOn(c, iCity) || c.iWait >= iTurn)
 				continue;
 			if(c.iPlot >= 0)
-				iDelay = FinishDelay(c.iPlot, iTurn);
+			{
+				// one on the way turns to the order (MayTurnTo), unless its own order stands above
+				const std::map<int, Position>::const_iterator itPosition = kPositions.find(c.iPlot);
+				const std::map<int, Site>::const_iterator itSite = m_kSites.find(c.iPlot);
+				const bool bAbove = itSite != m_kSites.end() && itSite->second.iStep == STEP_ORDER && itPosition != kPositions.end() && itPosition->second.iPlace <= iPosition;
+				if(!c.Travelling() || c.iFree <= Now() || !IsOwnLand(PlotOf(c.iPlot)) || bAbove)
+					iDelay = FinishDelay(c.iPlot, iTurn);
+			}
 			if(iDelay < 0)
 				continue;
 		}

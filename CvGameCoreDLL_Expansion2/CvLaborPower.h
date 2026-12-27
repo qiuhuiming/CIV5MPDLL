@@ -326,6 +326,7 @@ protected:
 	void CollectCandidates(Dispatch& kPlan, const CvPlot* pPlot, const CvCity* pSiteCity, bool bInterrupt, int iTurn, int iList, int iPosition, Source eSource, const std::map<int, Position>& kPositions, std::vector<Candidate>& aCandidates) const;
 	void GetPositions(std::map<int, Position>& kPositions) const;
 	void Support(Dispatch& kPlan, Job& kJob, int iCity, int iTurn, const std::vector<Candidate>& aCandidates, int iCap);
+	bool MayTurnTo(const Dispatch& kPlan, int iLaborer, const Job& kJob, int iCity) const;
 	int FinishDelay(int iPlot, int iTurn) const;
 	void StartSite(Job& kJob, int iLaborer, int iCity, int iTurn, int iTurns);
 	bool IsWorthIt(const Job& kJob, int iTurns, int iTurn) const;		// is there room for one more laborer who saves a turn?
