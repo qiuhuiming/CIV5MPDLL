@@ -62,6 +62,7 @@ public:
 
 	// CanEnterTerritory and CanEnterTerrain of a unit, for the owner and the city that the team knows on the plot
 	static bool CanEnterTerritory(const Civilian& kCivilian, const CvPlot& kPlot);
+	static bool CanEnterTerritory(const Civilian& kCivilian, PlayerTypes eOwner);		// land of eOwner without a city
 	static bool CanEnterTerrain(const Civilian& kCivilian, const CvPlot& kPlot);
 	// GetStepCost of a unit for a step on land, or at sea when embarked. False if a zone of control uses up the turn
 	static bool GetStepCost(const Civilian& kCivilian, const CvPlot* pFromPlot, const CvPlot* pToPlot, int& iCost);

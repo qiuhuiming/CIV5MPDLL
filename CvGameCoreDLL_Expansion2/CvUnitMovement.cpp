@@ -1157,6 +1157,12 @@ bool CvUnitMovement::CanEnterTerritory(const Civilian& kCivilian, const CvPlot& 
 }
 
 //	--------------------------------------------------------------------------------
+bool CvUnitMovement::CanEnterTerritory(const Civilian& kCivilian, PlayerTypes eOwner)
+{
+	return EnterTerritory(CivilianMover(kCivilian), GET_PLAYER(eOwner).getTeam(), false /*bIgnoreRightOfPassage*/, false /*bIsCity*/, false /*bIsDeclareWarMove*/, eOwner);
+}
+
+//	--------------------------------------------------------------------------------
 bool CvUnitMovement::CanEnterTerrain(const Civilian& kCivilian, const CvPlot& kPlot)
 {
 	return EnterTerrain(CivilianMover(kCivilian), kPlot, 0);

@@ -2200,13 +2200,42 @@ bool CvLaborPower::IsInPool(const CvCity* pCity) const
 	return pCity->isCoastal() && Sum(BONUS_COAST_SHARES) > 0;
 }
 
+// Can laborers work on a tile outside from this place, without a route between cities? They stay on their landmass,
+// and work on water off its shore or on a sea that the place lies on
+bool CvLaborPower::IsInReach(const CvPlot* pFrom, const CvPlot* pPlot, int iRange) const
+{
+	if(plotDistance(pFrom->getX(), pFrom->getY(), pPlot->getX(), pPlot->getY()) > iRange)
+		return false;
+	if(pFrom->getArea() == pPlot->getArea())
+		return true;
+	if(!pPlot->isWater())
+		return false;
+	for(int iDir = 0; iDir < NUM_DIRECTION_TYPES; iDir++)
+	{
+		const CvPlot* pNear = plotDirection(pFrom->getX(), pFrom->getY(), (DirectionTypes)iDir);
+		if(pNear != NULL && pNear->getArea() == pPlot->getArea())
+			return true;
+	}
+	const int iShore = GetRoadStepTiles();
+	for(int iDX = -iShore; iDX <= iShore; iDX++)
+	{
+		for(int iDY = -iShore; iDY <= iShore; iDY++)
+		{
+			const CvPlot* pNear = plotXYWithRangeCheck(pPlot->getX(), pPlot->getY(), iDX, iDY, iShore);
+			if(pNear != NULL && pNear->getArea() == pFrom->getArea())
+				return true;
+		}
+	}
+	return false;
+}
+
 // Roads and land outside: is one of the cities that share laborers near enough?
 bool CvLaborPower::IsPoolInReach(const CvPlot* pPlot) const
 {
 	int iLoop;
 	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
 	{
-		if(pCity->plot()->getArea() == pPlot->getArea() && plotDistance(pCity->getX(), pCity->getY(), pPlot->getX(), pPlot->getY()) <= GetMaxDistanceOutside() && IsInPool(pCity))
+		if(IsInReach(pCity->plot(), pPlot, GetMaxDistanceOutside()) && IsInPool(pCity))
 			return true;
 	}
 	return false;
@@ -2233,7 +2262,7 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 		return bPoolInReach && IsInPool(pAt) ? kPlan.routes.Get(c.iAt, iTo).iTurns : -1;
 	}
 	const CvPlot* pFrom = c.iLast >= 0 ? PlotOf(c.iLast) : pAt->plot();
-	if(pFrom->getArea() == pPlot->getArea() && plotDistance(pFrom->getX(), pFrom->getY(), pPlot->getX(), pPlot->getY()) <= GetRoadStepTiles())
+	if(IsInReach(pFrom, pPlot, GetRoadStepTiles()))
 		return 0;
 
 	const CvCity* pLand = IsOwnLand(pPlot) ? GetSiteCity(pPlot) : NULL;
@@ -2243,15 +2272,14 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 		return kPlan.routes.Get(c.iAt, iTo).iTurns;
 	}
 	const int iRange = GetMaxDistanceOutside();
-	if(pAt->plot()->getArea() == pPlot->getArea() && plotDistance(pAt->getX(), pAt->getY(), pPlot->getX(), pPlot->getY()) <= iRange)
+	if(IsInReach(pAt->plot(), pPlot, iRange))
 		return GetLocalTravelTurns();
 	if(!bPoolInReach || !IsInPool(pAt))
 		return -1;
 	int iBest = -1, iLoop;
 	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity; pCity = m_pPlayer->nextCity(&iLoop))
 	{
-		if(!IsInPool(pCity) || pCity->plot()->getArea() != pPlot->getArea() ||
-			plotDistance(pCity->getX(), pCity->getY(), pPlot->getX(), pPlot->getY()) > iRange)
+		if(!IsInPool(pCity) || !IsInReach(pCity->plot(), pPlot, iRange))
 			continue;
 		const int iTurns = kPlan.routes.Get(c.iAt, pCity->GetID()).iTurns;
 		if(iTurns >= 0 && (iBest < 0 || iTurns < iBest || (iTurns == iBest && pCity->GetID() < iTo)))
@@ -2444,6 +2472,7 @@ int CvLaborPower::GetEnemyLandUsed(PlayerTypes eEnemy) const
 	return iUsed;
 }
 
+// After CvPlayer::canBuild, which knows from Improvements and Builds whether an improvement may stand in this land
 const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int iStep) const
 {
 	if(IsOwnLand(pPlot))
@@ -2452,17 +2481,20 @@ const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int
 	CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
 	const bool bRoute = pkBuild->getRoute() != NO_ROUTE;
 	const bool bRepair = pkBuild->isRepair();
+	const bool bImprovement = pkBuild->getImprovement() != NO_IMPROVEMENT;
 	if(!pPlot->isOwned())
 	{
-		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
-		if(bPlayer && (bRoute || bRepair || pkBuild->IsRemoveRoute() || (pkImprovement != NULL && pkImprovement->IsOutsideBorders())))
+		if(bPlayer && (bRoute || bRepair || pkBuild->IsRemoveRoute() || bImprovement))
 			return NULL;
 		return "TXT_KEY_LABOR_POWER_WHY_NOT_OWN_LAND";
 	}
-	if(!bPlayer || (!bRoute && !bRepair))
+	if(!bPlayer || (!bRoute && !bRepair && !bImprovement))
 		return "TXT_KEY_LABOR_POWER_WHY_NOT_OWN_LAND";
 	if(!IsEnemyLand(pPlot))
-		return IsSpecialAccess(pPlot) ? NULL : "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
+	{
+		const bool bEnter = bImprovement ? CvUnitMovement::CanEnterTerritory(CvUnitMovement::Civilian(*m_pPlayer, 1, false), pPlot->getOwner()) : IsSpecialAccess(pPlot);
+		return bEnter ? NULL : "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
+	}
 	if(!IsOwnTroopNear(pPlot))
 		return "TXT_KEY_LABOR_POWER_WHY_NO_TROOP";
 	return NULL;
@@ -2517,7 +2549,7 @@ const char* CvLaborPower::WhyNotBuild(CvPlot* pPlot, BuildTypes eBuild) const
 		int iLoop;
 		const int iRange = GetMaxDistanceOutside();
 		for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL && !bReach; pCity = m_pPlayer->nextCity(&iLoop))
-			bReach = pCity->plot()->getArea() == pPlot->getArea() && plotDistance(pCity->getX(), pCity->getY(), pPlot->getX(), pPlot->getY()) <= iRange;
+			bReach = IsInReach(pCity->plot(), pPlot, iRange);
 		if(!bReach)
 			return "TXT_KEY_LABOR_POWER_WHY_TOO_FAR";
 	}

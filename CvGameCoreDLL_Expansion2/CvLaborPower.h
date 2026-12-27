@@ -335,6 +335,7 @@ protected:
 	int GetNextRank() const;
 	int GetWaitingJobs(const CityJobs& kCity, int iLow, int iHigh) const;
 	bool IsPoolInReach(const CvPlot* pPlot) const;
+	bool IsInReach(const CvPlot* pFrom, const CvPlot* pPlot, int iRange) const;
 	int GetTravel(Dispatch& kPlan, const Laborer& kLaborer, const CvPlot* pPlot, const CvCity* pSiteCity, bool bPoolInReach, int& iTo) const;
 	bool IsLeaving(const Laborer& kLaborer) const;		// sets off when this turn ends, so it can still be called back
 	void Give(int iLaborer, int iPlot);
