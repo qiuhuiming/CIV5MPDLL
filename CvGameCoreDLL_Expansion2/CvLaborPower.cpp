@@ -501,7 +501,10 @@ void CvLaborPower::NumbersChanged()
 		return;
 	UpdateLaborers(Now());
 	if(m_pPlayer->isHuman())
+	{
+		UpdateSites(false);		// some of the work may be gone
 		Assign(Now() + 1);
+	}
 	Changed();
 }
 

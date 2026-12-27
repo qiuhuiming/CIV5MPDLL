@@ -324,6 +324,7 @@ void CvLuaPlayer::RegistStaticFunctions() {
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerUndoTransfer);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerPlanRoad);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerCancelRoad);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerRefresh);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lDoReturnCityToVassal);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lDoReturnCityToVassalByID);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lResolveVassalMemorial);
@@ -1964,6 +1965,7 @@ void CvLuaPlayer::PushMethods(lua_State* L, int t)
 	Method(LaborPowerUndoTransfer);
 	Method(LaborPowerPlanRoad);
 	Method(LaborPowerCancelRoad);
+	Method(LaborPowerRefresh);
 	Method(GetLaborPowerTotals);
 	Method(GetLaborPowerSites);
 	Method(GetLaborPowerOrders);
@@ -18897,6 +18899,12 @@ int CvLuaPlayer::lLaborPowerCancelRoad(lua_State* L)
 	CvPlayer* pkPlayer = GetInstance(L);
 	pkPlayer->GetLaborPower()->CancelRoad(LaborPowerArg(L, 2));
 	return LaborPowerOrdered(pkPlayer);
+}
+//void LaborPowerRefresh(); after a script changed tiles: laborers whose work is gone turn to something else at once
+int CvLuaPlayer::lLaborPowerRefresh(lua_State* L)
+{
+	GetInstance(L)->GetLaborPower()->NumbersChanged();
+	return 0;
 }
 //table GetLaborPowerTotals(); LaborPower, Working, Idle, Travelling, Missing, OnTheWay (transfers, not in LaborPower)
 int CvLuaPlayer::lGetLaborPowerTotals(lua_State* L)

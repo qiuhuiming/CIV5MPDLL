@@ -244,7 +244,7 @@ public:
 	void UpdateCity(CvCity* pCity);
 	void GiveCapitalBonus();
 	void Changed() const;				// tells the screens
-	void NumbersChanged();				// somebody changed the number of a city: laborers come or go at once
+	void NumbersChanged();				// somebody changed the number of a city, or tiles: laborers come, go or turn to other work at once
 
 	// Training: the worker unit of the civilization is the entry in the production list, and no unit comes out of it
 	UnitTypes GetTrainingUnit() const;			// NO_UNIT if this player never trains
