@@ -31,6 +31,7 @@ public:
 		STEP_RESOURCE = 40,			// luxuries and strategic resources
 		STEP_REST = 50,
 		STEP_CLEAR = 60,			// city-states: farms in place of jungle, for laborers without other work
+		STEP_SEA = 70,				// water without a resource: only for laborers of the city itself without other work
 		NO_STEP = 99
 	};
 
@@ -142,6 +143,7 @@ public:
 	struct Waiting
 	{
 		int iAll, iRepair, iNewLand, iLocked, iWorked, iResource, iRest;
+		int iSea;		// those of the rest that are water without a resource
 	};
 
 	// Laborers of a city: those that belong to it are working, idle, on the way or missing
@@ -344,6 +346,8 @@ protected:
 	void Depart(Laborer& kLaborer, int iCity, int iTurn, int iTurns) const;
 	void Recall(Laborer& kLaborer) const;
 	void DropSite(int iPlot);
+	bool IsAtEmptySea(const Laborer& kLaborer) const;
+	bool IsBeginningNextDoor(const Job& kJob) const;
 	void LoseSite(int iPlot);
 	BuildTypes ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const;
 	BuildTypes GetUniqueBuild(CvPlot* pPlot, ResourceTypes eResource) const;

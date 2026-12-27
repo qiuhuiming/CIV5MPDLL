@@ -37,7 +37,7 @@ struct Tables
 	std::vector<bool> abWorkerBuild;					// builds of the worker unit
 	std::vector< std::vector<BuildTypes> > aaResourceBuilds;	// builds that connect a resource, for every civilization
 	UnitClassTypes eWorkerClass;
-	BuildTypes eRepair, eFarm, eMine, ePost, eMill, eFallout;
+	BuildTypes eRepair, eFarm, eMine, ePost, eMill, eFallout, eFishery, eGasRig;
 	FeatureTypes eForest, eJungle, eFalloutFeature;
 };
 // A positive SP priority opts a normal worker action in. Cache in SQL order,
@@ -114,6 +114,8 @@ const Tables& GetTables()
 	t.ePost = (BuildTypes)GC.getInfoTypeForString("BUILD_TRADING_POST", true);
 	t.eMill = (BuildTypes)GC.getInfoTypeForString("BUILD_LUMBERMILL", true);
 	t.eFallout = (BuildTypes)GC.getInfoTypeForString("BUILD_SCRUB_FALLOUT", true);
+	t.eFishery = (BuildTypes)GC.getInfoTypeForString("BUILD_FISHERY_MOD", true);
+	t.eGasRig = (BuildTypes)GC.getInfoTypeForString("BUILD_GAS_RIG_MOD", true);
 	t.eForest = (FeatureTypes)GC.getInfoTypeForString("FEATURE_FOREST", true);
 	t.eJungle = (FeatureTypes)GC.getInfoTypeForString("FEATURE_JUNGLE", true);
 	t.eFalloutFeature = (FeatureTypes)GC.getInfoTypeForString("FEATURE_FALLOUT", true);
@@ -888,10 +890,13 @@ bool CvLaborPower::WantsTraining(const CvCity* pCity, bool bUrgent) const
 	const int iLaborers = pCity->GetLaborPower() + GetIncoming(pCity->GetID());
 	const Waiting n = CountWaiting(pCity);
 	const int iImportant = n.iAll - n.iRest;
+	const int iAll = n.iAll - n.iSea;		// empty water is no reason for one more
 	if(!bUrgent)
-		return iImportant > 0 || n.iAll > 2 * iLaborers;
-	if(iImportant <= iLaborers && n.iAll <= 2 * iLaborers)
+		return iImportant > 0 || iAll > 2 * iLaborers;
+	if(iImportant <= iLaborers && iAll <= 2 * iLaborers)
 		return false;
+	for(uint i = 0; i < m_aLaborers.size(); i++)
+		if(m_aLaborers[i].iHome == pCity->GetID() && IsAtEmptySea(m_aLaborers[i])) return false;
 	std::map<int, CityCount> kCities;
 	CountLaborers(kCities);
 	return kCities[pCity->GetID()].iIdle == 0;
@@ -1101,6 +1106,10 @@ void CvLaborPower::UpdateSites(bool bWork)
 void CvLaborPower::Assign(int iTurn)
 {
 	Dispatch kPlan(*this);
+	// Work on empty water is only for idle people. They count as idle here, and
+	// those that nothing else needs go on with it at the end. The work done stays.
+	for(uint i = 0; i < m_aLaborers.size(); i++)
+		if(IsAtEmptySea(m_aLaborers[i])) DropSite(m_aLaborers[i].iPlot);
 	bool bIdle = false;
 	for(uint i = 0; i < m_aLaborers.size(); i++)
 	{
@@ -1161,6 +1170,7 @@ void CvLaborPower::Assign(int iTurn)
 		AssignLocal(kPlan, aCities, STEP_REST, STEP_REST, iTurn);
 		AssignPool(kPlan, aCities, STEP_REST, STEP_REST, iTurn);
 		AssignLocal(kPlan, aCities, STEP_CLEAR, STEP_CLEAR, iTurn);
+		AssignLocal(kPlan, aCities, STEP_SEA, STEP_SEA, iTurn);
 		SendHome(kPlan, iTurn);
 
 		for(uint i = 0; i < m_aLaborers.size(); i++)
@@ -1528,9 +1538,11 @@ void CvLaborPower::AssignLocal(Dispatch& kPlan, std::vector<CityJobs>& aCities, 
 		const int iCity = aCities[i].iID;
 		std::vector<Job>& aJobs = aCities[i].aJobs;
 		uint iJob = 0;
-		// Residents first, then visitors who can continue here. A traveller
-		// with a prior commitment is compared in Support, never used twice.
-		for(int pass = 0; pass < 2 && iJob < aJobs.size(); pass++)
+		// Residents first, then visitors who can continue here, but not for empty
+		// water: they go home. A traveller with a prior commitment is compared in
+		// Support, never used twice.
+		const int iPasses = iLow == STEP_SEA ? 1 : 2;
+		for(int pass = 0; pass < iPasses && iJob < aJobs.size(); pass++)
 		{
 			for(uint n = 0; n < m_aLaborers.size(); n++)
 			{
@@ -1538,7 +1550,7 @@ void CvLaborPower::AssignLocal(Dispatch& kPlan, std::vector<CityJobs>& aCities, 
 				if(c.iAt != iCity || c.iPlot >= 0 || c.Ready() > iTurn || c.iWait >= iTurn ||
 					(c.iHome == iCity) != (pass == 0) || !MayWorkOn(c, iCity) || kPlan.incoming.count(n))
 					continue;
-				while(iJob < aJobs.size() && (aJobs[iJob].iStep < iLow || aJobs[iJob].iStep > iHigh || !IsWorthIt(aJobs[iJob], 0, iTurn)))
+				while(iJob < aJobs.size() && (aJobs[iJob].iStep < iLow || aJobs[iJob].iStep > iHigh || !IsWorthIt(aJobs[iJob], 0, iTurn) || (iLow == STEP_SEA && IsBeginningNextDoor(aJobs[iJob]))))
 					iJob++;
 				if(iJob >= aJobs.size())
 					break;
@@ -2175,6 +2187,8 @@ void CvLaborPower::AssignPriority(Dispatch& kPlan, std::vector<CityJobs>& aCitie
 		for(uint j = 0; j < aCities[i].aJobs.size(); j++)
 		{
 			Job& job = aCities[i].aJobs[j];
+			if(job.iStep == STEP_SEA)
+				break;		// the last ones: nobody comes for them, and the city itself has roads to do before
 			std::vector<Candidate> aCandidates;
 			std::map<int, int> kPrior;
 			for(uint n = 0; n < m_aLaborers.size(); n++)
@@ -2316,6 +2330,31 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 		}
 	}
 	return iBest;
+}
+
+bool CvLaborPower::IsAtEmptySea(const Laborer& kLaborer) const
+{
+	const std::map<int, Site>::const_iterator it = m_kSites.find(kLaborer.iPlot);
+	return kLaborer.iPlot >= 0 && it != m_kSites.end() && it->second.iStep == STEP_SEA;
+}
+
+// The same build is ordered or about to begin on a neighboring tile. canBuild lets only one of the two go on
+bool CvLaborPower::IsBeginningNextDoor(const Job& kJob) const
+{
+	if(kJob.bStarted || !GC.getImprovementInfo((ImprovementTypes)GC.getBuildInfo(kJob.eBuild)->getImprovement())->IsNoTwoAdjacent())
+		return false;
+	for(int iDir = 0; iDir < NUM_DIRECTION_TYPES; iDir++)
+	{
+		const CvPlot* pNext = plotDirection(kJob.pPlot->getX(), kJob.pPlot->getY(), (DirectionTypes)iDir);
+		if(pNext == NULL)
+			continue;
+		const std::map<int, Site>::const_iterator it = m_kSites.find(pNext->GetPlotIndex());
+		if(it != m_kSites.end() && it->second.eBuild == kJob.eBuild)
+			return true;
+		for(uint i = 0; i < m_aOrders.size(); i++)
+			if(m_aOrders[i].iPlot == pNext->GetPlotIndex() && m_aOrders[i].eBuild == kJob.eBuild) return true;
+	}
+	return false;
 }
 
 void CvLaborPower::DropSite(int iPlot)
@@ -2675,6 +2714,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	bool bResource = false;
 	bool bRebuild = false;
 	bool bClear = false;
+	bool bSea = false;
 	const FeatureTypes eFeature = pPlot->getFeatureType();
 	const ResourceTypes eResource = pPlot->getResourceType(m_pPlayer->getTeam());
 	if(pPlot->IsImprovementPillaged() || pPlot->IsRoutePillaged())
@@ -2749,6 +2789,14 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 			bClear = true;
 		}
 	}
+	if(eBuild == NO_BUILD && pPlot->isWater() && eResource == NO_RESOURCE)
+	{
+		if(t.eFishery != NO_BUILD && m_pPlayer->canBuild(pPlot, t.eFishery))
+			eBuild = t.eFishery;
+		else if(t.eGasRig != NO_BUILD && m_pPlayer->canBuild(pPlot, t.eGasRig))
+			eBuild = t.eGasRig;
+		bSea = eBuild != NO_BUILD;
+	}
 	if(eBuild == NO_BUILD || (pPlot->isWater() && !CanWorkAtSea()))
 		return NO_BUILD;
 
@@ -2759,6 +2807,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 		if(pCity->IsRazing())
 			return NO_BUILD;
 		if(bClear) iStep = STEP_CLEAR;
+		else if(bSea) iStep = STEP_SEA;
 		else if((pCity->IsPuppet() || pCity->IsOccupied()) && (bResource || bRepair)) iStep = STEP_NEW_LAND;
 		else if(pCity->GetCityCitizens()->IsForcedWorkingPlot(pPlot)) iStep = STEP_LOCKED;
 		else if(pCity->GetCityCitizens()->IsWorkingPlot(pPlot)) iStep = STEP_WORKED;
@@ -3572,7 +3621,7 @@ void CvLaborPower::CountLaborers(std::map<int, CityCount>& kCities) const
 CvLaborPower::Waiting CvLaborPower::CountWaiting(const CvCity* pCity) const
 {
 	Waiting n;
-	n.iAll = n.iRepair = n.iNewLand = n.iLocked = n.iWorked = n.iResource = n.iRest = 0;
+	n.iAll = n.iRepair = n.iNewLand = n.iLocked = n.iWorked = n.iResource = n.iRest = n.iSea = 0;
 	std::vector<CityJobs> aCities;
 	CollectJobs(aCities, Now() + 1, pCity->GetID());
 	const int iCity = FindCity(aCities, pCity->GetID());
@@ -3588,6 +3637,7 @@ CvLaborPower::Waiting CvLaborPower::CountWaiting(const CvCity* pCity) const
 		else if(j.iStep == STEP_WORKED) n.iWorked++;
 		else if(j.iStep == STEP_RESOURCE) n.iResource++;
 		else n.iRest++;
+		if(j.iStep == STEP_SEA) n.iSea++;
 	}
 	return n;
 }
@@ -3635,7 +3685,8 @@ CvPlot* CvLaborPower::GetRewardPlot(const CvPlot* pNear, BuildTypes& eBuild) con
 		{
 			const Job& j = aCities[i].aJobs[iJob];
 			// Replacements and resource creation must take normal construction time.
-			if(j.aiArrival.empty() && (j.bRepair || j.pPlot->getImprovementType() == NO_IMPROVEMENT))
+			// Water without a resource is only for idle laborers.
+			if(j.aiArrival.empty() && j.iStep != STEP_SEA && (j.bRepair || j.pPlot->getImprovementType() == NO_IMPROVEMENT))
 			{
 				const ImprovementTypes eImp = (ImprovementTypes)GC.getBuildInfo(j.eBuild)->getImprovement();
 				if(eImp == NO_IMPROVEMENT || GC.getImprovementInfo(eImp)->GetCreateItemMod() <= 2)
