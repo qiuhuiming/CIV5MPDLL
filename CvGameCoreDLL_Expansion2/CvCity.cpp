@@ -3408,6 +3408,19 @@ bool CvCity::isBuildingsMaxed() const
 }
 
 
+// Only the Assyrian replacement trained outside its owner's original cities.
+static bool IsForeignDeportee(const CvCity& city, UnitTypes unit)
+{
+	return city.getOriginalOwner() != city.getOwner() && unit != NO_UNIT &&
+		unit == (UnitTypes)GC.getInfoTypeForString("UNIT_ASSYRIAN_DEPORTEE", true);
+}
+
+static int DeporteePopulation(const CvCity& city, UnitTypes unit)
+{
+	return GC.getUnitInfo(unit)->GetTrainPopulationConsume() + 1 +
+		GET_PLAYER(city.getOwner()).getPolicyModifiers(POLICYMOD_SETTLER_POPULATION_CONSUME);
+}
+
 //	--------------------------------------------------------------------------------
 bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bIgnoreCost, bool bWillPurchase, CvString* toolTipSink) const
 {
@@ -3440,6 +3453,8 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 		if(thisUnitInfo.IsFound() || thisUnitInfo.IsFoundAbroad())
 		{
 			int iSizeRequirement = /*2*/ GC.getCITY_MIN_SIZE_FOR_SETTLERS();
+			if (!bWillPurchase && IsForeignDeportee(*this, eUnit))
+				iSizeRequirement = std::max(iSizeRequirement, DeporteePopulation(*this, eUnit) + 1);
 			if(getPopulation() < iSizeRequirement)
 			{
 				GC.getGame().BuildCannotPerformActionHelpText(toolTipSink, "TXT_KEY_NO_ACTION_SETTLER_SIZE_LIMIT", "", "", iSizeRequirement);
@@ -5879,6 +5894,8 @@ int CvCity::getProductionNeeded(UnitTypes eUnit) const
 {
 	VALIDATE_OBJECT
 	int iNumProductionNeeded = GET_PLAYER(getOwner()).getProductionNeeded(eUnit);
+	if (iNumProductionNeeded > 0 && IsForeignDeportee(*this, eUnit))
+		iNumProductionNeeded -= iNumProductionNeeded / 2; // round odd costs up
 
 	return iNumProductionNeeded;
 }
@@ -20415,6 +20432,10 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 {
 	VALIDATE_OBJECT
 	CvPlayer& thisPlayer = GET_PLAYER(getOwner());
+	// Recheck after population loss or a policy change while queued.
+	const bool bDeportee = !bIsFaith && !bIsGold && IsForeignDeportee(*this, eUnitType);
+	if (bDeportee && getPopulation() <= DeporteePopulation(*this, eUnitType))
+		return FFreeList::INVALID_INDEX;
 	// Recheck the launch site at completion. A fort can be lost while a ship is queued.
 	CvPlot* pSpawn = GetUnitProductionPlot(eUnitType);
 	if(!pSpawn)
@@ -20530,7 +20551,15 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 	int iPopConsume = pkUnitInfo.GetTrainPopulationConsume();
 	if(iPopConsume > 0 && !bIsFaith)
 	{
-		if(pUnit->getUnitClassType() == GC.getInfoTypeForString("UNITCLASS_SETTLER"))
+		if (bDeportee)
+		{
+			iPopConsume = DeporteePopulation(*this, eUnitType);
+			// Persist the founding bonus even if the source city disappears.
+			const PromotionTypes marker = (PromotionTypes)GC.getInfoTypeForString("PROMOTION_ASSYRIAN_DEPORTEE", true);
+			if (marker != NO_PROMOTION)
+				pUnit->setHasPromotion(marker, true);
+		}
+		else if(pUnit->getUnitClassType() == GC.getInfoTypeForString("UNITCLASS_SETTLER"))
 		{
 			iPopConsume += thisPlayer.getPolicyModifiers(POLICYMOD_SETTLER_POPULATION_CONSUME);
 		}
