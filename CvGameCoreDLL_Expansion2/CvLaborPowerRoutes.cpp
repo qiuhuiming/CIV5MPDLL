@@ -118,7 +118,7 @@ private:
 CvLaborPowerRoutes::CvLaborPowerRoutes(const CvPlayer& kPlayer, int iLandMoves, int iSeaMoves, int iHandlingTurns)
 	: m_kPlayer(kPlayer), m_iSeaMoves(std::max(1, iSeaMoves)), m_iHandlingTurns(std::max(0, iHandlingTurns)),
 	  m_kWalker(kPlayer, std::max(1, iLandMoves), false), m_kSailor(kPlayer, m_iSeaMoves, true),
-	  m_iTurn(-1), m_iDenominator(0), m_bSea(false)
+	  m_iTurn(-1), m_iDenominator(0), m_bSea(false), m_iNearTurns(0)
 {
 }
 
@@ -126,6 +126,7 @@ void CvLaborPowerRoutes::Clear()
 {
 	m_aTiles.clear();
 	m_kRows.clear();
+	m_kNear.clear();
 	m_iTurn = -1;
 }
 
@@ -158,6 +159,17 @@ void CvLaborPowerRoutes::Init()
 
 CvLaborPowerRoutes::Trip CvLaborPowerRoutes::Get(int iFromCity, int iToCity)
 {
+	return Search(iFromCity, iToCity, INT_MAX);
+}
+
+CvLaborPowerRoutes::Trip CvLaborPowerRoutes::GetNear(int iFromCity, int iToCity, int iMaxTurns)
+{
+	const Trip trip = Search(iFromCity, iToCity, iMaxTurns);
+	return trip.iTurns <= iMaxTurns ? trip : Trip();
+}
+
+CvLaborPowerRoutes::Trip CvLaborPowerRoutes::Search(int iFromCity, int iToCity, int iMaxTurns)
+{
 	Trip none;
 	if(iFromCity < 0 || iToCity < 0)
 		return none;
@@ -173,11 +185,19 @@ CvLaborPowerRoutes::Trip CvLaborPowerRoutes::Get(int iFromCity, int iToCity)
 		Clear();
 	if(m_aTiles.empty())
 		Init();
-	std::map<int, Row>::iterator it = m_kRows.find(iFromCity);
+	std::map<int, Row>::iterator it = m_kRows.find(iFromCity);	// a full row answers both questions
 	if(it == m_kRows.end())
 	{
-		it = m_kRows.insert(std::make_pair(iFromCity, Row())).first;
-		Find(*pFrom->plot(), it->second);
+		const bool bNear = iMaxTurns != INT_MAX;
+		if(bNear && m_iNearTurns != iMaxTurns)
+		{
+			m_kNear.clear();
+			m_iNearTurns = iMaxTurns;
+		}
+		const std::pair<std::map<int, Row>::iterator, bool> kNew = (bNear ? m_kNear : m_kRows).insert(std::make_pair(iFromCity, Row()));
+		it = kNew.first;
+		if(kNew.second)
+			Find(*pFrom->plot(), it->second, iMaxTurns);
 	}
 	const Row::const_iterator dest = it->second.find(iToCity);
 	return dest == it->second.end() ? none : dest->second;
@@ -220,7 +240,7 @@ const CvLaborPowerRoutes::Tile& CvLaborPowerRoutes::Inspect(const CvPlot& p)
 	return t;
 }
 
-void CvLaborPowerRoutes::Find(const CvPlot& kStart, Row& kResults)
+void CvLaborPowerRoutes::Find(const CvPlot& kStart, Row& kResults, int iMaxTurns)
 {
 	CvMap& map = GC.getMap();
 	Frontier open(map.numPlots(), m_bSea);
@@ -229,7 +249,8 @@ void CvLaborPowerRoutes::Find(const CvPlot& kStart, Row& kResults)
 	node.trip.iTurns = node.iLeft = 0;
 	open.Offer(node);
 	int iMissing = m_kPlayer.getNumCities();
-	while(open.Take(node))
+	// Nodes come in the order of their turns
+	while(open.Take(node) && node.trip.iTurns <= iMaxTurns)
 	{
 		const Stage stage = node.GetStage();
 		const bool bSea = stage == SAILING;

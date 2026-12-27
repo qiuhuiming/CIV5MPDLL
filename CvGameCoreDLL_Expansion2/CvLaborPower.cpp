@@ -83,6 +83,7 @@ int s_iWorkPercent = 70;
 int s_iLandMoves = 2;
 int s_iSeaMoves = 3;
 int s_iHandlingTurns = 1;
+int s_iAidTurns = 4;
 
 int LaborPowerDefine(const char* szName, int iDefault)
 {
@@ -180,6 +181,12 @@ struct CvLaborPower::Dispatch
 	explicit Dispatch(const CvLaborPower& lp) :
 		routes(*lp.m_pPlayer, std::max(1, s_iLandMoves + lp.Sum(BONUS_LAND_MOVES)),
 			std::max(1, s_iSeaMoves + lp.Sum(BONUS_SEA_MOVES)), s_iHandlingTurns) {}
+	// Turns until a laborer that the scheduler sends to another city is there, or -1. Help comes from
+	// near cities only. The way home, a journey that has begun and an order to move have no limit
+	int GetAidTurns(const Laborer& c, int iTo)
+	{
+		return (iTo == c.iHome ? routes.Get(c.iAt, iTo) : routes.GetNear(c.iAt, iTo, s_iAidTurns)).iTurns;
+	}
 };
 
 bool CvLaborPower::Job::operator<(const Job& other) const
@@ -616,6 +623,7 @@ void CvLaborPower::LoadBonuses()
 	s_iLandMoves = LaborPowerDefine("LABOR_POWER_LAND_MOVES", 2);
 	s_iSeaMoves = LaborPowerDefine("LABOR_POWER_SEA_MOVES", 3);
 	s_iHandlingTurns = LaborPowerDefine("LABOR_POWER_SEA_TRANSFER_TURNS", 1);
+	s_iAidTurns = LaborPowerDefine("LABOR_POWER_AID_TURNS", 4);
 
 	s_uniqueBuilds.clear();
 	Database::Results kBuilds;
@@ -2125,7 +2133,7 @@ void CvLaborPower::AssignPool(Dispatch& kPlan, std::vector<CityJobs>& aCities, i
 			const Laborer& c = m_aLaborers[aiFree[n]];
 			if(c.iPlot >= 0 || c.iAt == city.iID)
 				continue;
-			const int iTurns = kPlan.routes.Get(c.iAt, city.iID).iTurns;
+			const int iTurns = kPlan.GetAidTurns(c, city.iID);
 			if(iTurns < 0)
 				continue;
 			Candidate k = {false, iTurns, -kWaiting[c.iAt], -1, aiFree[n], city.iID};
@@ -2173,7 +2181,7 @@ void CvLaborPower::AssignPriority(Dispatch& kPlan, std::vector<CityJobs>& aCitie
 					k.iStep = it->second.iStep;
 					kPrior[n] = c.iPlot;
 				}
-				k.iTurns = kPlan.routes.Get(c.iAt, iCity).iTurns;
+				k.iTurns = kPlan.GetAidTurns(c, iCity);
 				if(k.iTurns >= 0) aCandidates.push_back(k);
 			}
 			std::sort(aCandidates.begin(), aCandidates.end());
@@ -2259,7 +2267,7 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 		iTo = pSiteCity->GetID();
 		if(c.iAt == iTo)
 			return c.iLast >= 0 && c.iWait >= 0 ? GetLocalTravelTurns() : 0;
-		return bPoolInReach && IsInPool(pAt) ? kPlan.routes.Get(c.iAt, iTo).iTurns : -1;
+		return bPoolInReach && IsInPool(pAt) ? kPlan.GetAidTurns(c, iTo) : -1;
 	}
 	const CvPlot* pFrom = c.iLast >= 0 ? PlotOf(c.iLast) : pAt->plot();
 	if(IsInReach(pFrom, pPlot, GetRoadStepTiles()))
@@ -2269,7 +2277,7 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 	if(pLand && pLand != pAt && IsInPool(pAt) && IsInPool(pLand))
 	{
 		iTo = pLand->GetID();
-		return kPlan.routes.Get(c.iAt, iTo).iTurns;
+		return kPlan.GetAidTurns(c, iTo);
 	}
 	const int iRange = GetMaxDistanceOutside();
 	if(IsInReach(pAt->plot(), pPlot, iRange))
@@ -2281,7 +2289,7 @@ int CvLaborPower::GetTravel(Dispatch& kPlan, const Laborer& c, const CvPlot* pPl
 	{
 		if(!IsInPool(pCity) || !IsInReach(pCity->plot(), pPlot, iRange))
 			continue;
-		const int iTurns = kPlan.routes.Get(c.iAt, pCity->GetID()).iTurns;
+		const int iTurns = kPlan.GetAidTurns(c, pCity->GetID());
 		if(iTurns >= 0 && (iBest < 0 || iTurns < iBest || (iTurns == iBest && pCity->GetID() < iTo)))
 		{
 			iBest = iTurns;

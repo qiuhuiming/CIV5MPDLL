@@ -27,6 +27,9 @@ public:
 
 	CvLaborPowerRoutes(const CvPlayer& kPlayer, int iLandMoves, int iSeaMoves, int iHandlingTurns);
 	Trip Get(int iFromCity, int iToCity);
+	// The same trip if it takes no more than iMaxTurns, else none. The search ends there
+	// and does not cross the map for a city that is far away or out of reach.
+	Trip GetNear(int iFromCity, int iToCity, int iMaxTurns);
 	void Clear();
 
 private:
@@ -46,7 +49,8 @@ private:
 	typedef std::map<int, Trip> Row;
 	void Init();
 	const Tile& Inspect(const CvPlot& kPlot);
-	void Find(const CvPlot& kStart, Row& kResults);
+	Trip Search(int iFromCity, int iToCity, int iMaxTurns);
+	void Find(const CvPlot& kStart, Row& kResults, int iMaxTurns);
 
 	const CvPlayer& m_kPlayer;
 	const int m_iSeaMoves, m_iHandlingTurns;
@@ -56,6 +60,8 @@ private:
 	bool m_bSea;
 	std::vector<Tile> m_aTiles;
 	std::map<int, Row> m_kRows;
+	std::map<int, Row> m_kNear;	// rows that end at m_iNearTurns
+	int m_iNearTurns;
 };
 
 #endif
