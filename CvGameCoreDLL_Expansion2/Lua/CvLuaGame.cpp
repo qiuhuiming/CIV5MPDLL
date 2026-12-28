@@ -1455,9 +1455,11 @@ int CvLuaGame::lGetBarbarianKings(lua_State* L)
 			std::make_pair("TargetPlayer", (int)kCampaign.eEnemy), std::make_pair("TargetCityID", kCampaign.iCityID),
 			std::make_pair("LandMeeting", kCampaign.iLandMeeting), std::make_pair("SeaMeeting", kCampaign.iSeaMeeting),
 			std::make_pair("PhaseTurn", kCampaign.iPhaseTurn), std::make_pair("CommitUntil", kCampaign.iCommitUntil), std::make_pair("NextTurn", kCampaign.iNextTurn),
+			std::make_pair("StallUntil", kTribe.kInvasion.iStallUntil), std::make_pair("BestDamage", kTribe.kInvasion.iBestDamage),
+			std::make_pair("TookTarget", (int)kTribe.kInvasion.bTookTarget),
 			std::make_pair("TrainingBoost", (int)kTribe.eTrainingBoost),
 		};
-		lua_createtable(L, 0, 17);
+		lua_createtable(L, 0, 20);
 		for(size_t j = 0; j < sizeof(akNumbers) / sizeof(akNumbers[0]); j++)
 		{
 			lua_pushinteger(L, akNumbers[j].second);

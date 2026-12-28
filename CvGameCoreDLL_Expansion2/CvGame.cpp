@@ -51,6 +51,7 @@
 #include "CvBarbarians.h"
 #include "CvBarbarianTribes.h"
 #include "CvGoodyHuts.h"
+#include "CvModEvents.h"
 
 #include <sstream>
 
@@ -2328,10 +2329,20 @@ void CvGame::GetTurnTimerData(float& fCurTurnTime, float& fTurnStartTime)
 }
 
 //	-----------------------------------------------------------------------------------------------
+// A human player with a pending player-level ModEvent (for example a Han
+// chronicle event waiting for a choice) may not end the turn.  The block is
+// enforced in the DLL so neither auto-end, the End Turn button, Alt+Enter nor
+// Shift+Enter (CONTROL_FORCEENDTURN) can skip the choice.
+static bool IsModEventTurnBlocked(CvPlayer& kPlayer)
+{
+	return kPlayer.isHuman() && kPlayer.isAlive() && ModEvents::HasPendingPlayerEvents(kPlayer);
+}
+
 void CvGame::updateTestEndTurn()
 {
 	PlayerTypes activePlayerID = getActivePlayer();
 	CvPlayer& activePlayer = GET_PLAYER(activePlayerID);
+	const bool bModEventBlocked = IsModEventTurnBlocked(activePlayer);
 
 	ICvUserInterface2* pkIface = GC.GetEngineUserInterface();
 	if(pkIface != NULL)
@@ -2354,7 +2365,7 @@ void CvGame::updateTestEndTurn()
 			{
 				if(m_endTurnTimerSemaphore < 1)
 				{
-					if(pkIface->canEndTurn() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && !gDLL->HasSentTurnComplete())
+					if(pkIface->canEndTurn() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && !gDLL->HasSentTurnComplete() && !bModEventBlocked)
 					{
 #if !defined(NO_ACHIEVEMENTS)
 						activePlayer.GetPlayerAchievements().EndTurn();
@@ -2415,7 +2426,17 @@ void CvGame::updateTestEndTurn()
 				{
 					if((activePlayer.isOption(PLAYEROPTION_WAIT_END_TURN) && !isGameMultiPlayer()) || !(GC.GetEngineUserInterface()->isHasMovedUnit()) || isHotSeat() || isPbem())
 					{
-						GC.GetEngineUserInterface()->setCanEndTurn(true);
+						if(bModEventBlocked)
+						{
+							if(GC.GetEngineUserInterface()->canEndTurn())
+							{
+								GC.GetEngineUserInterface()->setCanEndTurn(false);
+							}
+						}
+						else
+						{
+							GC.GetEngineUserInterface()->setCanEndTurn(true);
+						}
 					}
 				}
 				else
@@ -2432,7 +2453,17 @@ void CvGame::updateTestEndTurn()
 					{
 						if((activePlayer.isOption(PLAYEROPTION_WAIT_END_TURN) && !isGameMultiPlayer()) || !(GC.GetEngineUserInterface()->isHasMovedUnit()) || isHotSeat() || isPbem())
 						{
-							GC.GetEngineUserInterface()->setCanEndTurn(true);
+							if(bModEventBlocked)
+							{
+								if(GC.GetEngineUserInterface()->canEndTurn())
+								{
+									GC.GetEngineUserInterface()->setCanEndTurn(false);
+								}
+							}
+							else
+							{
+								GC.GetEngineUserInterface()->setCanEndTurn(true);
+							}
 						}
 						else
 						{
@@ -2442,7 +2473,7 @@ void CvGame::updateTestEndTurn()
 							}
 							else
 							{
-								if(!gDLL->HasSentTurnComplete() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && pkIface && pkIface->IsMPAutoEndTurnEnabled())
+								if(!gDLL->HasSentTurnComplete() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && pkIface && pkIface->IsMPAutoEndTurnEnabled() && !bModEventBlocked)
 								{
 #if !defined(NO_ACHIEVEMENTS)
 									activePlayer.GetPlayerAchievements().EndTurn();
@@ -2456,7 +2487,17 @@ void CvGame::updateTestEndTurn()
 								GC.GetEngineUserInterface()->setEndTurnCounter(3); // XXX
 								if(isGameMultiPlayer())
 								{
-									GC.GetEngineUserInterface()->setCanEndTurn(true);
+									if(bModEventBlocked)
+									{
+										if(GC.GetEngineUserInterface()->canEndTurn())
+										{
+											GC.GetEngineUserInterface()->setCanEndTurn(false);
+										}
+									}
+									else
+									{
+										GC.GetEngineUserInterface()->setCanEndTurn(true);
+									}
 									// x64: call through a function pointer, not inline: clang -O2 turns the direct call
 	// after m_endTurnTimer.Start() into int3 (treats Start as noreturn).
 	{ void (FTimer::*pfnStart)() = &FTimer::Start; (m_endTurnTimer.*pfnStart)(); }
@@ -3580,6 +3621,12 @@ void CvGame::handleAction(int iAction)
 //	--------------------------------------------------------------------------------
 bool CvGame::canDoControl(ControlTypes eControl)
 {
+	if((eControl == CONTROL_ENDTURN || eControl == CONTROL_ENDTURN_ALT || eControl == CONTROL_FORCEENDTURN)
+		&& getActivePlayer() != NO_PLAYER && IsModEventTurnBlocked(GET_PLAYER(getActivePlayer())))
+	{
+		return false;
+	}
+
 	switch(eControl)
 	{
 	case CONTROL_SELECTYUNITTYPE:
@@ -3866,7 +3913,8 @@ void CvGame::doControl(ControlTypes eControl)
 
 	case CONTROL_ENDTURN:
 	case CONTROL_ENDTURN_ALT:
-		if(GC.GetEngineUserInterface()->canEndTurn() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed())
+		if(GC.GetEngineUserInterface()->canEndTurn() && gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed()
+			&& !IsModEventTurnBlocked(GET_PLAYER(getActivePlayer())))
 		{
 			CvPlayerAI& kActivePlayer = GET_PLAYER(getActivePlayer());
 			if (!isNetworkMultiPlayer() && kActivePlayer.isHuman() && GC.GetPostTurnAutosaves())
@@ -3888,7 +3936,8 @@ void CvGame::doControl(ControlTypes eControl)
 	case CONTROL_FORCEENDTURN:
 	{
 		EndTurnBlockingTypes eBlock = GET_PLAYER(getActivePlayer()).GetEndTurnBlockingType();
-		if(gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && (eBlock == NO_ENDTURN_BLOCKING_TYPE || eBlock == ENDTURN_BLOCKING_UNITS))
+		if(gDLL->allAICivsProcessedThisTurn() && allUnitAIProcessed() && (eBlock == NO_ENDTURN_BLOCKING_TYPE || eBlock == ENDTURN_BLOCKING_UNITS)
+			&& !IsModEventTurnBlocked(GET_PLAYER(getActivePlayer())))
 		{
 #if !defined(NO_ACHIEVEMENTS)
 			CvPlayerAI& kActivePlayer = GET_PLAYER(getActivePlayer());
