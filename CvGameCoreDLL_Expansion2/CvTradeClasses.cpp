@@ -402,6 +402,12 @@ bool CvGameTrade::CreateTradeRoute(CvCity* pOriginCity, CvCity* pDestCity, Domai
 	if (iNewTradeRouteIndex < 0)
 	{
 		TradeConnection kNewTradeConnection;
+		// As in EmptyTradeRoute: UpdateTradeConnectionValues below already reads the yields of this route while it works them out
+		for (uint ui = 0; ui < NUM_YIELD_TYPES; ui++)
+		{
+			kNewTradeConnection.m_aiOriginYields[ui] = 0;
+			kNewTradeConnection.m_aiDestYields[ui] = 0;
+		}
 		m_aTradeConnections.push_back(kNewTradeConnection);
 		iNewTradeRouteIndex = m_aTradeConnections.size() - 1;
 	}
