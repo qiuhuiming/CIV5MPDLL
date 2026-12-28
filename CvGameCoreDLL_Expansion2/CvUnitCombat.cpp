@@ -625,7 +625,7 @@ void CvUnitCombat::ResolveMeleeCombat(const CvCombatInfo& kCombatInfo, uint uiPa
 			{
 				pkDefender->setCapturingPlayer(pkAttacker->getOwner());
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-				pkDefender->setCapturingUnit(pkAttacker);
+				pkDefender->setCapturingUnitExperienceTimes100(pkAttacker->getExperienceTimes100());
 #endif
 				pkDefender->SetCapturedAsIs(true);
 			}
@@ -3976,7 +3976,7 @@ CvUnitCombat::ATTACK_RESULT CvUnitCombat::Attack(CvUnit& kAttacker, CvPlot& targ
 		{
 			pDefender->setCapturingPlayer(kAttacker.getOwner());
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-			pDefender->setCapturingUnit(&kAttacker);
+			pDefender->setCapturingUnitExperienceTimes100(kAttacker.getExperienceTimes100());
 #endif
 
 			if(kAttacker.isBarbarian())

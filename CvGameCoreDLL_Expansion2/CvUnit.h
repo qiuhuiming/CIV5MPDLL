@@ -66,7 +66,7 @@ struct CvUnitCaptureDefinition
 	int iSpreadsLeft;
 
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-	CvUnit* pCapturingUnit = nullptr;
+	int iCapturingUnitExperienceTimes100 = -1; // -1 = no captor
 #endif
 
 	CvUnitCaptureDefinition()
@@ -92,7 +92,7 @@ struct CvUnitCaptureDefinition
 		, iReligiousStrength(0)
 		, iSpreadsLeft(0)
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-		, pCapturingUnit(nullptr)
+		, iCapturingUnitExperienceTimes100(-1)
 #endif
 		{ }
 
@@ -1566,8 +1566,8 @@ public:
 	void SetCapturedAsIs(bool bSetValue);
 
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-	CvUnit* getCapturingUnit() const;
-	void setCapturingUnit(CvUnit* unit);
+	int getCapturingUnitExperienceTimes100() const;
+	void setCapturingUnitExperienceTimes100(int iExperienceTimes100);
 #endif
 
 	const UnitTypes getUnitType() const;
@@ -2662,7 +2662,7 @@ protected:
 	FAutoVariable<TacticalAIMoveTypes, CvUnit> m_eTacticalMove;
 	FAutoVariable<PlayerTypes, CvUnit> m_eCapturingPlayer;
 #ifdef MOD_BATTLE_CAPTURE_NEW_RULE
-	CvUnit* m_pCapturingUnit;
+	int m_iCapturingUnitExperienceTimes100; // a value, because the captor may be gone before the prize is created
 #endif
 
 	bool m_bCapturedAsIs;
