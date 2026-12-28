@@ -744,6 +744,7 @@ public:
 	void SetNumUnitsGifted(PlayerTypes ePlayer, int iValue);
 	void ChangeNumUnitsGifted(PlayerTypes ePlayer, int iChange);
 
+	bool HasPermanentAlly();
 	void DoUnitGiftFromMajor(PlayerTypes eFromPlayer, CvUnit* pGiftUnit, bool bDistanceGift);
 	int GetFriendshipFromUnitGift(PlayerTypes eFromPlayer, bool bGreatPerson, bool bDistanceGift);
 
@@ -925,6 +926,7 @@ public:
 	int GetCityStateUAIndex() const;
 	void SetCityStateUAIndex(int iIndex);
 	bool isFreeBuildingClass(int i) const;
+	int getFreeBuildingType(int i) const;
 	bool isPurchaseBuildingClass(int i) const;
 
 	// Deprecated Members
@@ -965,6 +967,7 @@ protected:
 	// Arrays
 	int* m_piFlavorValue;
 	bool* m_pbFreeBuildingClass;
+	int* m_piFreeBuildingType;
 	bool* m_pbPurchaseBuildingClass;
 	std::vector<CvString> m_vCityNames;
 };

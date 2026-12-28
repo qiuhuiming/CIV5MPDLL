@@ -36,6 +36,7 @@
 #include "CvTypes.h"
 
 #include "cvStopWatch.h"
+#include "CvTurnProfile.h"
 #include "CvUnitMission.h"
 
 #include "CvDLLUtilDefines.h"
@@ -48,6 +49,7 @@
 #include "FAutoVariableBase.h"
 #include "CvStringUtils.h"
 #include "CvBarbarians.h"
+#include "CvBarbarianTribes.h"
 #include "CvGoodyHuts.h"
 
 #include <sstream>
@@ -1626,6 +1628,8 @@ void CvGame::assignStartingPlots()
 //	---------------------------------------------------------------------------
 void CvGame::update()
 {
+	CvTurnProfile::Scope _turnProfileUpdate("game.update", getGameTurn(), -1);
+
 	m_iCacheStamp++; // bug 0116: see GetCacheStamp
 	if (GC.getMap().IsVisibilityHashesDirty())
 		GC.getMap().RecomputeVisibilityHashes();
@@ -8320,6 +8324,7 @@ void CvGame::removeGreatPersonBornName(const CvString& szName)
 //	--------------------------------------------------------------------------------
 void CvGame::doTurn()
 {
+	CvTurnProfile::Scope _turnProfileGameTurn("game.doTurn", getGameTurn(), -1);
 	AI_PERF_FORMAT("AI-perf.csv", ("CvGame::doTurn, Turn %03d", GC.getGame().getElapsedGameTurns()) );
 
 	// Safety net for load paths that never call setFinalInitialized(true).
@@ -8357,33 +8362,67 @@ void CvGame::doTurn()
 	DoEconomicAidRoundTurn();
 #endif
 
-	doUpdateCacheOnTurn();
-
-	DoUpdateCachedWorldReligionTechProgress();
-
-	updateScore();
-
-	m_kGameDeals.DoTurn();
-
-	for(iI = 0; iI < MAX_TEAMS; iI++)
 	{
-		if(GET_TEAM((TeamTypes)iI).isAlive())
+		CvTurnProfile::Scope _turnProfileCache("game.cache", getGameTurn(), -1);
+		doUpdateCacheOnTurn();
+	}
+
+	{
+		CvTurnProfile::Scope _turnProfileReligionTechCache("game.religion_tech_cache", getGameTurn(), -1);
+		DoUpdateCachedWorldReligionTechProgress();
+	}
+
+	{
+		CvTurnProfile::Scope _turnProfileScore("game.score", getGameTurn(), -1);
+		updateScore();
+	}
+
+	{
+		CvTurnProfile::Scope _turnProfileDeals("game.deals", getGameTurn(), -1);
+		m_kGameDeals.DoTurn();
+	}
+
+	{
+		CvTurnProfile::Scope _turnProfileTeamLoop("game.teams", getGameTurn(), -1);
+		for(iI = 0; iI < MAX_TEAMS; iI++)
 		{
-			GET_TEAM((TeamTypes)iI).doTurn();
+			if(GET_TEAM((TeamTypes)iI).isAlive())
+			{
+				GET_TEAM((TeamTypes)iI).doTurn();
+			}
 		}
 	}
 
-	GC.getMap().doTurn();
+	{
+		CvTurnProfile::Scope _turnProfileMap("game.map", getGameTurn(), -1);
+		GC.getMap().doTurn();
+	}
 
 	GC.GetEngineUserInterface()->doTurn();
 
-	CvBarbarians::DoCamps();
+	{
+		CvTurnProfile::Scope _turnProfileBarbCamps("game.barb_camps", getGameTurn(), -1);
+		CvBarbarians::DoCamps();
+	}
+	CvBarbarianTribes::DoCities();
 
-	CvBarbarians::DoUnits();
+	{
+		CvTurnProfile::Scope _turnProfileBarbUnits("game.barb_units", getGameTurn(), -1);
+		CvBarbarians::DoUnits();
+	}
 
-	GetGameReligions()->DoTurn();
-	GetGameTrade()->DoTurn();
-	GetGameLeagues()->DoTurn();
+	{
+		CvTurnProfile::Scope _turnProfileReligions("game.religions", getGameTurn(), -1);
+		GetGameReligions()->DoTurn();
+	}
+	{
+		CvTurnProfile::Scope _turnProfileTrade("game.trade", getGameTurn(), -1);
+		GetGameTrade()->DoTurn();
+	}
+	{
+		CvTurnProfile::Scope _turnProfileLeagues("game.leagues", getGameTurn(), -1);
+		GetGameLeagues()->DoTurn();
+	}
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 	// Resolve all vassal taxes once, before any player's doTurn, so a vassal's
@@ -8458,7 +8497,10 @@ void CvGame::doTurn()
 	}
 #endif
 
-	GetGameCulture()->DoTurn();
+	{
+		CvTurnProfile::Scope _turnProfileCulture("game.culture", getGameTurn(), -1);
+		GetGameCulture()->DoTurn();
+	}
 
 	GC.GetEngineUserInterface()->setCanEndTurn(false);
 	GC.GetEngineUserInterface()->setHasMovedUnit(false);
@@ -8473,7 +8515,10 @@ void CvGame::doTurn()
 		}
 	}
 
-	DoMinorCivAlliesThresholdRampTurn();
+	{
+		CvTurnProfile::Scope _turnProfileThresholdRamp("game.threshold_ramp", getGameTurn(), -1);
+		DoMinorCivAlliesThresholdRampTurn();
+	}
 
 	incrementGameTurn();
 	incrementElapsedGameTurns();
@@ -9288,6 +9333,7 @@ void CvGame::updateWar()
 //	-----------------------------------------------------------------------------------------------
 void CvGame::updateMoves()
 {
+	CvTurnProfile::Scope _turnProfileUpdateMoves("game.updateMoves", getGameTurn(), -1);
 	UnitHandle pLoopUnit;
 	pLoopUnit.ignoreDestruction(true); // It's acceptable for the unit to become invalid during AutoMoves()
 
@@ -9329,6 +9375,12 @@ void CvGame::updateMoves()
 	// every source and add it back, which restores what was lost and leaves consistent plots unchanged.
 	if(m_firstActivationOfPlayersAfterLoad)
 	{
+#if defined(MOD_GLOBAL_SUZERAIN)
+		for (int i = 0; i < MAX_MAJOR_CIVS; ++i)
+			if (GET_PLAYER((PlayerTypes)i).isAlive()) GET_PLAYER((PlayerTypes)i).RefreshUCFromVassals();
+#endif
+		for(int iTeam = 0; iTeam < MAX_TEAMS; iTeam++)
+			GET_TEAM((TeamTypes)iTeam).UpdateVassalVisionSources();
 		GC.getMap().updateSight(false);
 		GC.getMap().updateSight(true);
 		GC.getMap().updateDeferredFog();
@@ -9573,6 +9625,9 @@ void CvGame::updateMoves()
 								int iNumTurnsFortified = pLoopUnit->getFortifyTurns();
 								IDInfo* pUnitNodeInner;
 								pUnitNodeInner = pLoopUnit->plot()->headUnitNode();
+								// A barbarian king stays where he is. If it is too full, one of the others has to go
+								if(CvBarbarianTribes::IsKing(pLoopUnit.pointer()))
+									pUnitNodeInner = NULL;
 								while(pUnitNodeInner != NULL && !bMoveMe)
 								{
 									CvUnit* pLoopUnitInner = ::getUnit(*pUnitNodeInner);
@@ -13043,6 +13098,16 @@ void CvGame::DoTestConquestVictory()
 		}
 	}
 
+	// A capital that barbarians hold still has to be taken from them
+	int iBarbarianLoop;
+	for(const CvCity* pLoopCity = GET_PLAYER(BARBARIAN_PLAYER).firstCity(&iBarbarianLoop); pLoopCity != NULL && CvBarbarianTribes::HasEmpireRules(BARBARIAN_PLAYER); pLoopCity = GET_PLAYER(BARBARIAN_PLAYER).nextCity(&iBarbarianLoop))
+	{
+		if(pLoopCity->getOriginalOwner() < MAX_MAJOR_CIVS && pLoopCity->IsOriginalCapital())
+		{
+			iNumOriginalCapitals += 1;
+		}
+	}
+
 	CvAssertMsg(iNumOriginalCapitals > 0, "No one controls an original capital. This is wrong.");
 
 	// find out if any team controls all the capitals
@@ -14684,3 +14749,60 @@ void CvGame::GenerateMPSignalNotification(PlayerTypes iFromPlayer, int iPlotX, i
 }
 #endif // MOD_API_MP_PLOT_SIGNAL
 
+
+
+//	--------------------------------------------------------------------------------
+// API_AREA_EFFECT_PROMOTIONS (ported from Community-Patch-DLL)
+int CvGame::GetClosestCityDistanceInPlots(const CvPlot* pPlot, bool bMajorOnly) const
+{
+	if (pPlot == NULL)
+		return INT_MAX;
+
+	int iMinDistance = INT_MAX;
+	for (int iI = 0; iI < MAX_PLAYERS; iI++)
+	{
+		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iI);
+		if (!kPlayer.isAlive())
+			continue;
+		if (bMajorOnly && !kPlayer.isMajorCiv())
+			continue;
+
+		int iLoop = 0;
+		for (CvCity* pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
+		{
+			int iDistance = plotDistance(pPlot->getX(), pPlot->getY(), pLoopCity->getX(), pLoopCity->getY());
+			if (iDistance < iMinDistance)
+				iMinDistance = iDistance;
+		}
+	}
+	return iMinDistance;
+}
+
+CvCity* CvGame::GetClosestCityByPlots(const CvPlot* pPlot, bool bMajorOnly) const
+{
+	if (pPlot == NULL)
+		return NULL;
+
+	CvCity* pClosestCity = NULL;
+	int iMinDistance = INT_MAX;
+	for (int iI = 0; iI < MAX_PLAYERS; iI++)
+	{
+		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)iI);
+		if (!kPlayer.isAlive())
+			continue;
+		if (bMajorOnly && !kPlayer.isMajorCiv())
+			continue;
+
+		int iLoop = 0;
+		for (CvCity* pLoopCity = kPlayer.firstCity(&iLoop); pLoopCity != NULL; pLoopCity = kPlayer.nextCity(&iLoop))
+		{
+			int iDistance = plotDistance(pPlot->getX(), pPlot->getY(), pLoopCity->getX(), pLoopCity->getY());
+			if (iDistance < iMinDistance)
+			{
+				iMinDistance = iDistance;
+				pClosestCity = pLoopCity;
+			}
+		}
+	}
+	return pClosestCity;
+}
