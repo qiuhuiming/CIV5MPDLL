@@ -8158,55 +8158,6 @@ void CvPlot::SetImprovementInternal(ImprovementTypes eNewValue, PlayerTypes eBui
 						}
 					}
 				}
-
-#if defined(MOD_ROG_CORE)
-				//Resource from improvement - change ownership if needed.
-				ResourceTypes eResourceFromImprovement = (ResourceTypes)GC.getImprovementInfo(eOldImprovement)->GetResourceFromImprovement();
-				int iQuantity = (ResourceTypes)GC.getImprovementInfo(eOldImprovement)->GetResourceQuantityFromImprovement();
-
-				if (eResourceFromImprovement != NO_RESOURCE && eNewValue != NO_IMPROVEMENT)
-				{
-
-					if (eOldImprovement != NO_IMPROVEMENT)
-					{
-						owningPlayer.changeNumResourceTotal(eResourceFromImprovement, (-1 * iQuantity));
-					}
-					else
-					{
-						owningPlayer.changeNumResourceTotal(eResourceFromImprovement, (-1 * iQuantity), true);
-					}
-				}
-#endif
-
-
-#if defined(MOD_ROG_CORE)
-				//Resource from improvement - change ownership if needed.
-				if (getWorkingCity() != NULL)
-				{
-					ResourceTypes eResource;
-					for (int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
-					{
-						eResource = (ResourceTypes)iResourceLoop;
-
-						int iNumResource = getWorkingCity()->GetResourceFromImprovement(eResource, eOldImprovement);
-
-						if (iNumResource != 0 && eNewValue != NO_IMPROVEMENT)
-						{
-
-							if (eOldImprovement != NO_IMPROVEMENT)
-							{
-								owningPlayer.changeNumResourceTotal(eResource, (-1 * iNumResource));
-							}
-							else
-							{
-								owningPlayer.changeNumResourceTotal(eResource, (-1 * iNumResource), true);
-							}
-						}
-					}
-				}
-#endif
-
-
 			}
 		}
 
