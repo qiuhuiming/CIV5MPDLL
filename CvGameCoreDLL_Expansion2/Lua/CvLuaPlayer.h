@@ -1641,6 +1641,7 @@ protected:
 	LUAAPIEXTN(LaborPowerPlanRoad, int, eRoute, bUrgent, iX1, iY1, iX2, iY2);
 	LUAAPIEXTN(LaborPowerCancelRoad, bool, iRoad);
 	LUAAPIEXTN(LaborPowerRefresh, void);
+	LUAAPIEXTN(LaborPowerAutomation, void);
 	LUAAPIEXTN(GetLaborPowerTotals, table);
 	LUAAPIEXTN(GetLaborPowerSites, table);
 	LUAAPIEXTN(GetLaborPowerOrders, table, iCity);

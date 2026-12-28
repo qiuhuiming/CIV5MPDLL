@@ -1275,6 +1275,7 @@ enum BattleTypeTypes
 #define GAMEEVENT_LaborPowerOrderStopped				"LaborPowerOrderStopped",			"iiii"
 #define GAMEEVENT_LaborPowerRoadFinished				"LaborPowerRoadFinished",			"iiii"
 // Changed: player, the screens should refresh. Trained: player, city, new number of the city, bought with gold
+#define GAMEEVENT_LaborPowerAutomation				"LaborPowerAutomation",			"i"
 #define GAMEEVENT_LaborPowerChanged					"LaborPowerChanged",				"i"
 #define GAMEEVENT_LaborPowerTrained					"LaborPowerTrained",				"iiib"
 #define GAMEEVENT_PlayerCanAdoptIdeology		"PlayerCanAdoptIdeology",		"ii"

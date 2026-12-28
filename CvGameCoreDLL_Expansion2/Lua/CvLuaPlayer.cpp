@@ -322,6 +322,7 @@ void CvLuaPlayer::RegistStaticFunctions() {
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerPlanRoad);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerCancelRoad);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerRefresh);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lLaborPowerAutomation);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lDoReturnCityToVassal);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lDoReturnCityToVassalByID);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lResolveVassalMemorial);
@@ -1960,6 +1961,7 @@ void CvLuaPlayer::PushMethods(lua_State* L, int t)
 	Method(LaborPowerPlanRoad);
 	Method(LaborPowerCancelRoad);
 	Method(LaborPowerRefresh);
+	Method(LaborPowerAutomation);
 	Method(GetLaborPowerTotals);
 	Method(GetLaborPowerSites);
 	Method(GetLaborPowerOrders);
@@ -18821,9 +18823,37 @@ void LaborPowerOrder(lua_State* L, const CvLaborPower* pLaborPower, const CvLabo
 	LaborPowerFinish(L, "TurnsLeft", pLaborPower->GetSiteTurnsLeft(kOrder.iPlot));
 	LaborPowerText(L, "Stopped", pLaborPower->WhyStopped(GC.getMap().plotByIndexUnchecked(kOrder.iPlot), kOrder.eBuild, CvLaborPower::STEP_ORDER));
 }
-// Key tiles of a road: all arguments from iIndex on
+// Comma-separated plot indices for both preview and orders. Keep the original x,y API for scripts.
 void LaborPowerPoints(lua_State* L, int iIndex, std::vector<CvPlot*>& apPoints)
 {
+	if(iIndex == lua_gettop(L) && lua_type(L, iIndex) == LUA_TSTRING)
+	{
+		const char* p = lua_tostring(L, iIndex);
+		const int n = GC.getMap().numPlots();
+		for(;;)
+		{
+			if(*p < '0' || *p > '9' || (int)apPoints.size() >= n)
+				break;
+			int iPlot = 0;
+			do
+			{
+				const int digit = *p++ - '0';
+				if(iPlot > (n - 1) / 10 || iPlot * 10 > n - 1 - digit)
+				{
+					apPoints.clear();
+					return;
+				}
+				iPlot = iPlot * 10 + digit;
+			} while(*p >= '0' && *p <= '9');
+			apPoints.push_back(GC.getMap().plotByIndex(iPlot));
+			if(*p == 0)
+				return;
+			if(*p++ != ',')
+				break;
+		}
+		apPoints.clear();
+		return;
+	}
 	for(; iIndex < lua_gettop(L); iIndex += 2)
 		apPoints.push_back(LaborPowerPlot(L, iIndex));
 }
@@ -18878,6 +18908,23 @@ int CvLuaPlayer::lLaborPowerCancelRoad(lua_State* L)
 	CvPlayer* pkPlayer = GetInstance(L);
 	pkPlayer->GetLaborPower()->CancelRoad(LaborPowerArg(L, 2));
 	return LaborPowerOrdered(pkPlayer);
+}
+// Run the existing Lua tile rules once per client at the same point in the command stream.
+int CvLuaPlayer::lLaborPowerAutomation(lua_State* L)
+{
+	CvPlayer* pkPlayer = GetInstance(L);
+	const TechTypes eTech = (TechTypes)GC.getInfoTypeForString("TECH_AUTOMATION_T", true);
+	if(!CvLaborPower::IsEnabled() || !pkPlayer->isAlive() || !pkPlayer->isHuman() || eTech == NO_TECH || !pkPlayer->HasTech(eTech))
+		return LaborPowerOrdered(pkPlayer);
+
+	GAMEEVENTINVOKE_HOOK(GAMEEVENT_LaborPowerAutomation, pkPlayer->GetID());
+	for(int i = 0; i < MAX_MAJOR_CIVS; ++i)
+	{
+		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)i);
+		if(kPlayer.isAlive() && kPlayer.isHuman())
+			kPlayer.GetLaborPower()->NumbersChanged();
+	}
+	return 0;
 }
 //void LaborPowerRefresh(); after a script changed tiles: laborers whose work is gone turn to something else at once
 int CvLuaPlayer::lLaborPowerRefresh(lua_State* L)
@@ -19132,7 +19179,8 @@ int CvLuaPlayer::lGetLaborPowerTile(lua_State* L)
 	{
 		const BuildTypes eBuild = (BuildTypes)i;
 		CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
-		if(pkBuild == NULL || !CvLaborPower::IsLaborPowerBuild(eBuild) || (!pPlot->canBuild(eBuild, pkPlayer->GetID(), false, false) && !pLaborPower->IsBlockedNextDoor(pPlot, eBuild)))
+		if(!CvLaborPower::IsLaborPowerBuild(eBuild) || !CvLaborPower::IsBuildDomainValid(pPlot, eBuild)
+			|| (!pPlot->canBuild(eBuild, pkPlayer->GetID(), false, false) && !pLaborPower->IsBlockedNextDoor(pPlot, eBuild)))
 			continue;
 		// improvements of other civilizations
 		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());

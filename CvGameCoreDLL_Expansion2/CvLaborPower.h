@@ -141,6 +141,7 @@ public:
 	static bool IsEnabled();
 	static bool IsWorker(UnitTypes eUnit);			// a worker unit while laborers take their place
 	static bool IsLaborPowerBuild(BuildTypes eBuild);
+	static bool IsBuildDomainValid(const CvPlot* pPlot, BuildTypes eBuild);
 	static void ResetTables();
 	static void LoadBonuses();						// with the other data of the database
 	static void UnitEntered(const CvUnit* pUnit, const CvPlot* pPlot);

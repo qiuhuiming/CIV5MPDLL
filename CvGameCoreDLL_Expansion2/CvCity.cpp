@@ -21029,6 +21029,10 @@ bool CvCity::CanPlaceUnitHere(UnitTypes eUnitType)
 // Is this city allowed to purchase something right now?
 bool CvCity::IsCanPurchase(bool bTestPurchaseCost, bool bTestTrainable, UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectType, YieldTypes ePurchaseYield)
 {
+	// Only gold purchases convert the worker into city labor.
+	if(ePurchaseYield != YIELD_GOLD && CvLaborPower::IsWorker(eUnitType))
+		return false;
+
 	CvAssertMsg(eUnitType >= 0 || eBuildingType >= 0 || eProjectType >= 0, "No valid passed in");
 	CvAssertMsg(!(eUnitType >= 0 && eBuildingType >= 0) && !(eUnitType >= 0 && eProjectType >= 0) && !(eBuildingType >= 0 && eProjectType >= 0), "Only one being passed");
 	

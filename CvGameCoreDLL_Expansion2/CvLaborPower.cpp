@@ -240,6 +240,14 @@ bool CvLaborPower::IsLaborPowerBuild(BuildTypes eBuild)
 	return eBuild >= 0 && eBuild < (int)abBuilds.size() && abBuilds[eBuild];
 }
 
+bool CvLaborPower::IsBuildDomainValid(const CvPlot* pPlot, BuildTypes eBuild)
+{
+	if(pPlot == NULL || eBuild < 0 || eBuild >= GC.getNumBuildInfos())
+		return false;
+	const CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
+	return pkBuild != NULL && (pkBuild->getRoute() == NO_ROUTE || !pPlot->isWater() || pkBuild->IsWater());
+}
+
 bool CvLaborPower::IsWorker(UnitTypes eUnit)
 {
 	if(eUnit == NO_UNIT || !IsEnabled())
@@ -250,6 +258,14 @@ bool CvLaborPower::IsWorker(UnitTypes eUnit)
 }
 
 //	--------------------------------------------------------------------------------
+static bool ValidSavedPlots(const std::vector<int>& aiPlots)
+{
+	for(uint i = 0; i < aiPlots.size(); ++i)
+		if(PlotOf(aiPlots[i]) == NULL)
+			return false;
+	return true;
+}
+
 // Without Labor Power there is nothing to save: version 3 is that empty record
 void CvLaborPower::Read(FDataStream& kStream)
 {
@@ -275,11 +291,22 @@ void CvLaborPower::Read(FDataStream& kStream)
 	if(uiVersion == 3)
 		return;
 
+	// Cities precede Labor Power in CvPlayer::Read. Match full IDs, including their generation.
+	std::set<int> cities;
+	int iLoop;
+	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity; pCity = m_pPlayer->nextCity(&iLoop))
+		cities.insert(pCity->GetID());
+	bool bValid;
+
 	kStream >> iCount;
 	for(int i = 0; i < iCount; i++)
 	{
 		Laborer c;
 		kStream >> c.iCity >> c.iPlot >> c.iFree >> c.iDepart >> c.iStand >> c.iWait >> c.bLost;
+		if(!cities.count(c.iCity))
+			continue;
+		if(PlotOf(c.iStand) == NULL)
+			c.iStand = c.iWait = -1;
 		m_aLaborers.push_back(c);
 	}
 	kStream >> iCount;
@@ -288,9 +315,10 @@ void CvLaborPower::Read(FDataStream& kStream)
 		int iPlot;
 		Site kSite;
 		kStream >> iPlot;
-		kSite.eBuild = (BuildTypes)CvInfosSerializationHelper::ReadHashed(kStream);
+		kSite.eBuild = (BuildTypes)CvInfosSerializationHelper::ReadHashed(kStream, &bValid);
 		kStream >> kSite.iStep >> kSite.iCity;
-		m_kSites[iPlot] = kSite;
+		if(bValid && cities.count(kSite.iCity) && IsBuildDomainValid(PlotOf(iPlot), kSite.eBuild))
+			m_kSites[iPlot] = kSite;
 	}
 	kStream >> iCount;
 	for(int i = 0; i < iCount; i++)
@@ -298,8 +326,10 @@ void CvLaborPower::Read(FDataStream& kStream)
 		Order kOrder;
 		bool bStopped;
 		kStream >> kOrder.iPlot;
-		kOrder.eBuild = (BuildTypes)CvInfosSerializationHelper::ReadHashed(kStream);
+		kOrder.eBuild = (BuildTypes)CvInfosSerializationHelper::ReadHashed(kStream, &bValid);
 		kStream >> bStopped >> kOrder.iRank;
+		if(!bValid || !IsLaborPowerBuild(kOrder.eBuild) || !IsBuildDomainValid(PlotOf(kOrder.iPlot), kOrder.eBuild))
+			continue;
 		kOrder.szStopped = bStopped ? "TXT_KEY_LABOR_POWER_WHY_STOPPED" : NULL;
 		m_aOrders.push_back(kOrder);
 	}
@@ -309,8 +339,11 @@ void CvLaborPower::Read(FDataStream& kStream)
 		RoadPlan kPlan;
 		bool bStopped;
 		kStream >> kPlan.iID;
-		kPlan.eRoute = (RouteTypes)CvInfosSerializationHelper::ReadHashed(kStream);
+		kPlan.eRoute = (RouteTypes)CvInfosSerializationHelper::ReadHashed(kStream, &bValid);
 		kStream >> kPlan.bUrgent >> kPlan.aiPlots >> bStopped >> kPlan.iRank >> kPlan.aiPoints;
+		if(!bValid || kPlan.eRoute < 0 || kPlan.eRoute >= GC.getNumRouteInfos() || GC.getRouteInfo(kPlan.eRoute) == NULL
+			|| kPlan.aiPlots.empty() || kPlan.aiPoints.size() < 2 || !ValidSavedPlots(kPlan.aiPlots) || !ValidSavedPlots(kPlan.aiPoints))
+			continue;
 		kPlan.szStopped = bStopped ? "TXT_KEY_LABOR_POWER_WHY_STOPPED" : NULL;
 		m_aRoads.push_back(kPlan);
 	}
@@ -319,16 +352,42 @@ void CvLaborPower::Read(FDataStream& kStream)
 	{
 		int iPlot;
 		kStream >> iPlot;
-		m_kLeftAlone.insert(iPlot);
+		if(PlotOf(iPlot) != NULL)
+			m_kLeftAlone.insert(iPlot);
 	}
 	kStream >> iCount;
 	for(int i = 0; i < iCount; i++)
 	{
 		Transfer t;
 		kStream >> t.iFrom >> t.iTo >> t.iCount >> t.iArrival;
-		m_aTransfers.push_back(t);
+		// A transfer can still return home if its destination was lost.
+		if(t.iCount > 0 && (cities.count(t.iFrom) || cities.count(t.iTo)))
+			m_aTransfers.push_back(t);
 	}
 	kStream >> m_iNextRoad >> m_bCapitalBonus;
+
+	// A missing plan may leave a perfectly valid build (e.g. repair) without an order.
+	std::set<int> roadPlots;
+	for(uint i = 0; i < m_aRoads.size(); ++i)
+		roadPlots.insert(m_aRoads[i].aiPlots.begin(), m_aRoads[i].aiPlots.end());
+	std::map<int, BuildTypes> orders;
+	for(uint i = 0; i < m_aOrders.size(); ++i)
+		orders[m_aOrders[i].iPlot] = m_aOrders[i].eBuild;
+	for(std::map<int, Site>::iterator it = m_kSites.begin(); it != m_kSites.end();)
+	{
+		const int iStep = it->second.iStep;
+		if((iStep == STEP_ORDER && (!orders.count(it->first) || orders[it->first] != it->second.eBuild))
+			|| ((iStep == STEP_ROAD || iStep == STEP_URGENT_ROAD) && !IsAI() && !roadPlots.count(it->first)))
+			m_kSites.erase(it++);
+		else
+			++it;
+	}
+	for(uint i = 0; i < m_aLaborers.size(); ++i)
+	{
+		Laborer& c = m_aLaborers[i];
+		if(c.iPlot != -1 && (!m_kSites.count(c.iPlot) || m_kSites[c.iPlot].iCity != c.iCity))
+			Leave(c);
+	}
 }
 
 void CvLaborPower::Write(FDataStream& kStream) const
@@ -1018,7 +1077,7 @@ void CvLaborPower::Work()
 		int iWorking, iComing, iArrival;
 		GetSiteLaborers(iPlot, iNow, iWorking, iComing, iArrival);
 		const int iNeed = GetNeed(pPlot, kSite.eBuild);
-		if(iWorking < iNeed || !m_pPlayer->canBuild(pPlot, kSite.eBuild))
+		if(iWorking < iNeed || !IsBuildDomainValid(pPlot, kSite.eBuild) || !m_pPlayer->canBuild(pPlot, kSite.eBuild))
 			continue;
 
 		// An earlier completion (including Lua hooks) can change another site
@@ -1919,8 +1978,10 @@ const char* CvLaborPower::WhyTaken(const CvPlot* pPlot) const
 
 const char* CvLaborPower::WhyStopped(CvPlot* pPlot, BuildTypes eBuild, int iStep) const
 {
-	if(eBuild == NO_BUILD || !m_pPlayer->canBuild(pPlot, eBuild))
-		return eBuild != NO_BUILD && IsBlockedNextDoor(pPlot, eBuild) ? "TXT_KEY_LABOR_POWER_WHY_NEXT_DOOR" : "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
+	if(!IsBuildDomainValid(pPlot, eBuild))
+		return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
+	if(!m_pPlayer->canBuild(pPlot, eBuild))
+		return IsBlockedNextDoor(pPlot, eBuild) ? "TXT_KEY_LABOR_POWER_WHY_NEXT_DOOR" : "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
 	if(pPlot->isWater() && !CanWorkAtSea())
 		return "TXT_KEY_LABOR_POWER_WHY_NO_SEA";
 	const char* szLand = WhyNotLand(pPlot, eBuild, iStep);
@@ -1941,8 +2002,7 @@ const char* CvLaborPower::WhyNotBuild(CvPlot* pPlot, BuildTypes eBuild) const
 {
 	if(!IsEnabled() || m_pPlayer->getNumCities() == 0)
 		return "TXT_KEY_LABOR_POWER_WHY_NO_LABOR_POWER";
-	const Tables& t = GetTables();
-	if(pPlot == NULL || eBuild < 0 || eBuild >= (int)t.abWorkerBuild.size() || !t.abWorkerBuild[eBuild] || pPlot->isCity() || !pPlot->isRevealed(m_pPlayer->getTeam()))
+	if(!IsBuildDomainValid(pPlot, eBuild) || !IsLaborPowerBuild(eBuild) || pPlot->isCity() || !pPlot->isRevealed(m_pPlayer->getTeam()))
 		return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
 	const bool bNextDoor = IsBlockedNextDoor(pPlot, eBuild);
 	if(!bNextDoor && !m_pPlayer->canBuild(pPlot, eBuild))
@@ -2118,7 +2178,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 			eBuild = t.eGasRig;
 		bSea = eBuild != NO_BUILD;
 	}
-	if(eBuild == NO_BUILD || (pPlot->isWater() && !CanWorkAtSea()))
+	if(!IsBuildDomainValid(pPlot, eBuild) || (pPlot->isWater() && !CanWorkAtSea()))
 		return NO_BUILD;
 
 	const bool bRepair = GC.getBuildInfo(eBuild)->isRepair();
@@ -2358,7 +2418,7 @@ const char* CvLaborPower::PreviewRoad(const std::vector<CvPlot*>& apPoints, Rout
 		if(!NeedsRoad(pPlot, eRoute))
 			continue;
 		const BuildTypes eBuild = GetRoadBuild(pPlot, eRoute);
-		if(eBuild == NO_BUILD)
+		if(!IsBuildDomainValid(pPlot, eBuild))
 			return "TXT_KEY_LABOR_POWER_WHY_CANNOT_BUILD";
 		r.iTiles++;
 		if(IsOwnLand(pPlot)) r.iOwn++;
@@ -2597,6 +2657,8 @@ const char* CvLaborPower::WhyNotTransfer(const CvCity* pFrom, const CvCity* pTo,
 		return "TXT_KEY_LABOR_POWER_WHY_NO_LABOR_POWER";
 	if(pFrom == pTo)
 		return "TXT_KEY_LABOR_POWER_WHY_SAME_CITY";
+	if(pFrom != NULL && pFrom->GetLaborPower() < 1)
+		return "TXT_KEY_LABOR_POWER_WHY_NO_LABOR_POWER";
 	if(pFrom != NULL && iCount >= pFrom->GetLaborPower())
 		return "TXT_KEY_LABOR_POWER_WHY_KEEP_ONE";
 	if(pFrom != NULL && iCount > GetToGive(pFrom))

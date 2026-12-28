@@ -910,19 +910,24 @@ void CvDllNetMessageHandler::ResponseRenameCity(PlayerTypes ePlayer, int iCityID
 				CvBarbarianTribes::FinishOrder();
 				return;
 			}
-			auto L = luaL_newstate();
 			auto msgSize = NetworkMessageUtil::ReceiveLargeArgContainer.args_size();
 #ifdef LUA_NETWORKMSG_DEBUG
-			msgSize--;
-			auto& debugArg = NetworkMessageUtil::ReceiveLargeArgContainer.args().Get(msgSize);
-			if (msgSize >= 0 && debugArg.argtype() == "LuaNetworkDebugMsg") {
+			if (msgSize > 0 && NetworkMessageUtil::ReceiveLargeArgContainer.args().Get(msgSize - 1).argtype() == "LuaNetworkDebugMsg") {
+				--msgSize;
+				auto& debugArg = NetworkMessageUtil::ReceiveLargeArgContainer.args().Get(msgSize);
 				senderFileName = (char*)debugArg.longmessage().c_str();
 				senderFileLine = debugArg.identifier1();
 			}
-			else {
-				msgSize++;
-			}
 #endif
+			// Leave temporary stack space for instance wrappers and the called function.
+			const int maxArgs = 1024;
+			auto L = msgSize <= maxArgs ? luaL_newstate() : nullptr;
+			if (!L || !lua_checkstack(L, msgSize + LUA_MINSTACK)) {
+				NetworkMessageUtil::ReceiveLargeArgContainer.Clear();
+				if (L) lua_close(L);
+				CvBarbarianTribes::FinishOrder();
+				return;
+			}
 			for (int i = 0; i < msgSize; i++) {
 				auto& arg = NetworkMessageUtil::ReceiveLargeArgContainer.args().Get(i);
 				auto& type = arg.argtype();
