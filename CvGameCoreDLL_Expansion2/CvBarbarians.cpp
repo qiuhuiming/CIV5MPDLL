@@ -309,7 +309,8 @@ void CvBarbarians::Write(FDataStream& kStream)
 	// 4: their tribes
 	// 5: promotions of kings waiting to surrender, also their level and experience
 	// 6: all the cities that they lose
-	uint uiVersion = 6;
+	// 7: progress and captures during an invasion
+	uint uiVersion = 7;
 	kStream << uiVersion;
 	MOD_SERIALIZE_INIT_WRITE(kStream);
 

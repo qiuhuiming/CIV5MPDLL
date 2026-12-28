@@ -211,18 +211,22 @@ static int CountRivals(const Tribe& kTribe, PlayerTypes ePlayer, const CvCity* p
 struct Troops
 {
 	std::vector<int> aviUnits[4];
+	enum Order { MUSTER, PURSUE, REDIRECT };
+	Order eOrder;
 
-	Troops(const Tribe& kTribe, bool bReserves)
+	Troops(const Tribe& kTribe, Order eOrder_) : eOrder(eOrder_)
 	{
 		for(int iGo = 1; iGo < 4; iGo++)
 		{
 			for(size_t i = 0; i < kTribe.kCampaign.viUnits.size(); i++)
 			{
 				const CvUnit* pUnit = FindUnit(kTribe.kCampaign.viUnits[i]);
-				if(pUnit != NULL && (iGo & (IsShip(*pUnit) ? GO_BY_SEA : GO_BY_LAND)))
+				if(pUnit == NULL || (eOrder == REDIRECT && (pUnit->IsImmobile() || HealthOf(*pUnit) < GC.getBARBARIAN_TRIBE_RETURN_PERCENT())))
+					continue;
+				if(iGo & (IsShip(*pUnit) ? GO_BY_SEA : GO_BY_LAND))
 					aviUnits[iGo].push_back(pUnit->GetID());
 			}
-			const std::vector<int> viReserves = bReserves ? GetReserves(kTribe, iGo) : std::vector<int>();
+			const std::vector<int> viReserves = eOrder == MUSTER ? GetReserves(kTribe, iGo) : std::vector<int>();
 			aviUnits[iGo].insert(aviUnits[iGo].end(), viReserves.begin(), viReserves.end());
 		}
 	}
@@ -282,6 +286,21 @@ static CvCity* FindCityToTake(const Tribe& kTribe, const Troops& kTroops, const 
 	{
 		CvCity* pCity = vpCities[i];
 		std::vector<int> viUnits = kTroops.aviUnits[GetWaysTo(kTribe.kCampaign, *pCity, kWays)];
+		// The army's path starts in the middle of the column. Stragglers may have no path of their own.
+		if(kTroops.eOrder == Troops::REDIRECT && (int)viUnits.size() >= iMinUnits)
+		{
+			bool bCanCapture = false;
+			for(size_t j = viUnits.size(); j-- > 0;)
+			{
+				const CvUnit& kUnit = *FindUnit(viUnits[j]);
+				if(GetWay(kUnit, *pCity->plot())[kUnit.plot()->GetPlotIndex()] < 0)
+					viUnits.erase(viUnits.begin() + j);
+				else if(kUnit.IsCanAttackWithMove() && !kUnit.isNoCapture())
+					bCanCapture = true;
+			}
+			if(!bCanCapture)
+				continue;
+		}
 		if((int)viUnits.size() < iMinUnits)
 			continue;
 		viUnits.push_back(kTribe.iUnitID);
@@ -353,7 +372,7 @@ static CvCity* FindCityToRaid(const Tribe& kTribe, const Troops& kTroops, const 
 }
 
 //	--------------------------------------------------------------------------------
-/// The turns that an invasion goes on at least. A crossing takes long, and does not count
+/// How long to look for other targets while the army is still fit and making progress
 static int GetCommitTurns(const Tribe& kTribe, const CvCity& kCity, const Ways& kWays)
 {
 	return ScaledTurns(GC.getBARBARIAN_INVASION_COMMIT_TURNS()) + (IsOverseas(kTribe.kCampaign, kCity) ? GetMarchTurns(kTribe.kCampaign, kCity, kWays) : 0);
@@ -382,6 +401,22 @@ static void Warn(const Tribe& kTribe, const CvCity& kCity)
 }
 
 //	--------------------------------------------------------------------------------
+/// Allow the first march and one siege. Changing course without a victory costs time from the same allowance.
+static int GetStallTurns()
+{
+	return max(1, ScaledTurns(GC.getBARBARIAN_INVASION_SIEGE_TURNS()));
+}
+
+static void SetInvasionTarget(Tribe& kTribe, const CvCity& kCity, const Ways& kWays, bool bFresh)
+{
+	CvBarbarianTribes::Invasion& kInvasion = kTribe.kInvasion;
+	if(bFresh || kInvasion.iStallUntil < 0)
+		kInvasion.iStallUntil = GC.getGame().getGameTurn() + GetMarchTurns(kTribe.kCampaign, kCity, kWays) + GetStallTurns();
+	kInvasion.iBestDamage = kCity.getDamage();
+	kInvasion.bTookTarget = false;
+}
+
+//	--------------------------------------------------------------------------------
 /// The troops who are out already and the reserves go for a city
 static void StartCampaign(Tribe& kTribe, CvBarbarianTribes::Strategy eStrategy, const CvCity& kCity, const Ways& kWays)
 {
@@ -389,6 +424,8 @@ static void StartCampaign(Tribe& kTribe, CvBarbarianTribes::Strategy eStrategy, 
 	const std::vector<int> viReserves = GetReserves(kTribe, GetWaysTo(kTribe.kCampaign, kCity, kWays), kCity.plot());
 	kCampaign.viUnits.insert(kCampaign.viUnits.end(), viReserves.begin(), viReserves.end());
 	kCampaign.eStrategy = eStrategy;
+	if(eStrategy == CvFieldArmy::STRATEGY_INVADE)
+		SetInvasionTarget(kTribe, kCity, kWays, true);
 	kCampaign.iCommitUntil = GC.getGame().getGameTurn() + GetCommitTurns(kTribe, kCity, kWays);
 	MarchTo(kTribe.kCampaign, kCity, kWays);
 	kCampaign.iStrength = 0;
@@ -401,23 +438,27 @@ static void StartCampaign(Tribe& kTribe, CvBarbarianTribes::Strategy eStrategy, 
 }
 
 //	--------------------------------------------------------------------------------
-/// Everyone goes home. The next campaign has to wait, unless the capital of a civilization is in their hands
-static void EndCampaign(Tribe& kTribe)
+// SiegeLog E for a tribe. 1 is the death of its king, logged in CvBarbarianTribes.
+enum CampaignEnd { END_NORMAL = 0, END_TOO_FEW_READY = 2, END_STALLED = 3 };
+
+/// Even a king holding a capital has to regroup after breaking off an unsuccessful invasion.
+static void EndCampaign(Tribe& kTribe, CampaignEnd eReason = END_NORMAL)
 {
-	CvSiegeLog::End(CvSiegeLog::WHO_TRIBE, BARBARIAN_PLAYER, kTribe.iKing, kTribe.kCampaign.eEnemy, kTribe.kCampaign.iCityID, (int)kTribe.kCampaign.viUnits.size(), kTribe.kCampaign.iStrength, 0);
+	CvSiegeLog::End(CvSiegeLog::WHO_TRIBE, BARBARIAN_PLAYER, kTribe.iKing, kTribe.kCampaign.eEnemy, kTribe.kCampaign.iCityID, (int)kTribe.kCampaign.viUnits.size(), kTribe.kCampaign.iStrength, eReason);
 	bool bCapital = false;
 	for(int iPlayerLoop = 0; iPlayerLoop < MAX_MAJOR_CIVS; iPlayerLoop++)
 	{
 		bCapital = bCapital || CvBarbarianTribes::HoldsCapitalOf(kTribe, (PlayerTypes)iPlayerLoop);
 	}
 	kTribe.kCampaign = Campaign();
-	kTribe.kCampaign.iNextTurn = GC.getGame().getGameTurn() + (bCapital ? 0 : ScaledTurns(GC.getBARBARIAN_TRIBE_PAUSE_TURNS()));
+	kTribe.kInvasion = CvBarbarianTribes::Invasion();
+	kTribe.kCampaign.iNextTurn = GC.getGame().getGameTurn() + (bCapital && eReason == END_NORMAL ? 0 : ScaledTurns(GC.getBARBARIAN_TRIBE_PAUSE_TURNS()));
 }
 
 //	--------------------------------------------------------------------------------
 /// A tribe on land that has no city left to go for on its landmass, however strong they are, crosses the sea as soon as barbarians can. This
 /// finds the city overseas that the troops would take soonest, or NULL. The ways lead to these places, or to the army with none of them
-static CvCity* FindCityOverseas(const Tribe& kTribe, const Troops& kTroops, const Ways& kWaysOnLand, const std::vector<int>& viPlaces, Ways& kWays)
+static CvCity* FindCityOverseas(const Tribe& kTribe, const Troops& kTroops, const Ways& kWaysOnLand, const std::vector<int>& viPlaces, Ways& kWays, const CvCity* pExcept = NULL)
 {
 	if(CvBarbarianTribes::IsSeaTribe(kTribe) || !GET_TEAM(BARBARIAN_TEAM).canEmbark() || !GetTargets(kTribe, kWaysOnLand, GC.getBARBARIAN_INVASION_FAR_RANGE(), MAX_INT).empty())
 		return NULL;
@@ -441,7 +482,8 @@ static CvCity* FindCityOverseas(const Tribe& kTribe, const Troops& kTroops, cons
 	CvCity* pCity = NULL;
 	for(int iRivals = 0; pCity == NULL && iRivals <= GetMaxRivals(); iRivals++)
 	{
-		const std::vector<CvCity*> vpCities = GetTargets(kTribe, kWays, GC.getBARBARIAN_INVASION_FAR_RANGE(), iRivals);
+		std::vector<CvCity*> vpCities = GetTargets(kTribe, kWays, GC.getBARBARIAN_INVASION_FAR_RANGE(), iRivals);
+		vpCities.erase(std::remove(vpCities.begin(), vpCities.end(), pExcept), vpCities.end());
 		pCity = FindCityToTake(kTribe, kTroops, kWays, vpCities, GC.getBARBARIAN_INVASION_MIN_UNITS(), GC.getBARBARIAN_INVASION_SIEGE_TURNS());
 	}
 	return pCity;
@@ -460,7 +502,7 @@ static void PrepareCampaign(Tribe& kTribe)
 		return;
 	if(iDistance > GC.getBARBARIAN_TRIBE_GUARD_RANGE() || HealthOf(*pKing) < GC.getBARBARIAN_KING_HEALTH_PERCENT() || IsUnderAttack(*pHome))
 		return;
-	const Troops kTroops(kTribe, true);
+	const Troops kTroops(kTribe, Troops::MUSTER);
 	if(kTroops.GetMost() < min(GC.getBARBARIAN_RAID_MIN_UNITS(), GC.getBARBARIAN_INVASION_MIN_UNITS()))
 		return;
 
@@ -509,7 +551,7 @@ static void ReviewRaid(Tribe& kTribe)
 {
 	// If the raiders and those who have been trained in the meantime are enough to take a city, this is an invasion from now on
 	Campaign& kCampaign = kTribe.kCampaign;
-	const Troops kTroops(kTribe, true);
+	const Troops kTroops(kTribe, Troops::MUSTER);
 	if(kTroops.GetMost() >= GC.getBARBARIAN_INVASION_MIN_UNITS())
 	{
 		Ways kWays;
@@ -589,51 +631,79 @@ static void LeaveGuards(Tribe& kTribe)
 }
 
 //	--------------------------------------------------------------------------------
-/// Turn to the city that they can take soonest: one of the same player, or else of another one. If they can take none, they may go
-/// before the closest one of the same player and wait for reinforcements there. False = there is nothing left for them to do
-static bool GoOnWith(Tribe& kTribe, bool bWait, const CvCity* pExcept = NULL)
+enum NextTarget { TARGET_FOUND, TARGET_NONE, TARGET_TOO_FEW };
+
+/// Only the tribe that took its objective can pursue with a small force or wait outside the next city.
+/// A blocked army has to meet the launch requirements again, with the troops it actually has in the field.
+static NextTarget GoOnWith(Tribe& kTribe, const CvCity* pExcept)
 {
 	LeaveGuards(kTribe);
-	const Troops kTroops(kTribe, false);
+	const bool bPursuit = kTribe.kInvasion.bTookTarget;
+	const int iMinUnits = bPursuit ? 1 : GC.getBARBARIAN_INVASION_MIN_UNITS();
+	const Troops kTroops(kTribe, bPursuit ? Troops::PURSUE : Troops::REDIRECT);
+	if(kTroops.GetMost() < iMinUnits)
+		return bPursuit ? TARGET_NONE : TARGET_TOO_FEW;
 	const PlayerTypes eEnemy = kTribe.kCampaign.eEnemy;
 	Ways kWays;
 	MeasureWaysOfArmy(kTribe.kCampaign, kWays);
-	const CvCity* pCity = FindCityToInvade(kTribe, kTroops, kWays, 1, eEnemy, pExcept);
+	const CvCity* pCity = FindCityToInvade(kTribe, kTroops, kWays, iMinUnits, eEnemy, pExcept);
 	if(pCity == NULL)
-		pCity = FindCityToInvade(kTribe, kTroops, kWays, 1, NO_PLAYER, pExcept);
-	if(pCity == NULL && bWait)
+		pCity = FindCityToInvade(kTribe, kTroops, kWays, iMinUnits, NO_PLAYER, pExcept);
+	if(pCity == NULL && bPursuit)
 		pCity = FindCityToTake(kTribe, kTroops, kWays, GetTargets(kTribe, kWays, GC.getBARBARIAN_INVASION_RANGE(), 0, eEnemy), 1, NEVER);
 	if(pCity == NULL)
 	{
 		Ways kWaysOverseas;
-		pCity = FindCityOverseas(kTribe, kTroops, kWays, std::vector<int>(), kWaysOverseas);
+		pCity = FindCityOverseas(kTribe, kTroops, kWays, std::vector<int>(), kWaysOverseas, pExcept);
 		if(pCity != NULL)
 			kWays = kWaysOverseas;
 	}
 	if(pCity == NULL)
-		return false;
-	const bool bNewCity = pCity != GetTarget(kTribe.kCampaign);
-	if(bNewCity && IsOverseas(kTribe.kCampaign, *pCity))
+		return TARGET_NONE;
+	if(bPursuit)
 		kTribe.kCampaign.iCommitUntil = GC.getGame().getGameTurn() + GetCommitTurns(kTribe, *pCity, kWays);
+	SetInvasionTarget(kTribe, *pCity, kWays, bPursuit);
 	MarchTo(kTribe.kCampaign, *pCity, kWays);
 	CvSiegeLog::Begin(CvSiegeLog::WHO_TRIBE, BARBARIAN_PLAYER, kTribe.iKing, *pCity, kTribe.kCampaign.eStrategy, (int)kTribe.kCampaign.viUnits.size(), kTribe.kCampaign.iStrength);
-	if(bNewCity)
-		Warn(kTribe, *pCity);
-	return true;
+	Warn(kTribe, *pCity);
+	return TARGET_FOUND;
 }
 
 //	--------------------------------------------------------------------------------
-/// The city is theirs, or somebody else's. Right after that they are committed again
+/// Called both immediately after combat and at the next review if somebody else took the city.
 static void TakeNextCity(Tribe& kTribe)
 {
-	if(GoOnWith(kTribe, true))
-		kTribe.kCampaign.iCommitUntil = max(kTribe.kCampaign.iCommitUntil, GC.getGame().getGameTurn() + ScaledTurns(GC.getBARBARIAN_INVASION_COMMIT_TURNS()));
-	else
-		EndCampaign(kTribe);
+	const CvBarbarianTribes::Invasion& kInvasion = kTribe.kInvasion;
+	if(!kInvasion.bTookTarget && kInvasion.iStallUntil >= 0 && GC.getGame().getGameTurn() >= kInvasion.iStallUntil)
+	{
+		EndCampaign(kTribe, END_STALLED);
+		return;
+	}
+	const NextTarget eResult = GoOnWith(kTribe, NULL);
+	if(eResult != TARGET_FOUND)
+		EndCampaign(kTribe, eResult == TARGET_TOO_FEW ? END_TOO_FEW_READY : END_NORMAL);
 }
 
 //	--------------------------------------------------------------------------------
-/// An invasion goes on until they are too few, or until they can take no more cities and have been at it for long enough
+/// Check even while gathering. A fresh order or damage that the city heals between turns buys no extra time.
+static bool HasStalled(Tribe& kTribe, const CvCity& kCity)
+{
+	CvBarbarianTribes::Invasion& kInvasion = kTribe.kInvasion;
+	const int iTurn = GC.getGame().getGameTurn();
+	if(kInvasion.iStallUntil < 0) // An invasion in a save from before version 7
+	{
+		kInvasion.iStallUntil = iTurn + GetStallTurns();
+		kInvasion.iBestDamage = kCity.getDamage();
+	}
+	if(kCity.getDamage() > kInvasion.iBestDamage)
+	{
+		kInvasion.iBestDamage = kCity.getDamage();
+		kInvasion.iStallUntil = max(kInvasion.iStallUntil, iTurn + GetStallTurns());
+	}
+	return iTurn >= kInvasion.iStallUntil;
+}
+
+//	--------------------------------------------------------------------------------
 static void ReviewInvasion(Tribe& kTribe)
 {
 	Campaign& kCampaign = kTribe.kCampaign;
@@ -651,6 +721,11 @@ static void ReviewInvasion(Tribe& kTribe)
 	if(pCity == NULL)
 	{
 		TakeNextCity(kTribe);
+		return;
+	}
+	if(HasStalled(kTribe, *pCity))
+	{
+		EndCampaign(kTribe, END_STALLED);
 		return;
 	}
 
@@ -672,9 +747,14 @@ static void ReviewInvasion(Tribe& kTribe)
 		}
 		return;
 	}
-	if(GoOnWith(kTribe, false, bTooLong ? pCity : NULL) && GetTarget(kTribe.kCampaign) != pCity)
+	const NextTarget eResult = GoOnWith(kTribe, pCity);
+	if(eResult == TARGET_FOUND)
 		return;
-	if(iTurn >= kCampaign.iCommitUntil)
+	// A thin column can finish its march to the original city. Once an attack has failed,
+	// it must regroup if there are too few fit troops to attack another city.
+	if(eResult == TARGET_TOO_FEW && !bMarch)
+		EndCampaign(kTribe, END_TOO_FEW_READY);
+	else if(iTurn >= kCampaign.iCommitUntil)
 		EndCampaign(kTribe);
 	else if(!bMarch)
 		SetPhase(kCampaign, CvFieldArmy::PHASE_MARCH);

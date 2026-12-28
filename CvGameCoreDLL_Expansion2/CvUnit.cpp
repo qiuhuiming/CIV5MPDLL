@@ -22161,11 +22161,13 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 						log->Msg("%d,%d,%d,%d,%d,%d,%d", GC.getGame().getGameTurn(), getOwner(),
 							pNewCity->getOwner(), iX, iY, GetID(), eNewOwner);
 					}
+					const PlayerTypes eOldCityOwner = pNewCity->getOwner();
+					const int iOldCityID = pNewCity->GetID();
 					GET_PLAYER(eNewOwner).acquireCity(pNewCity, true, false); // will delete the pointer
 					pNewCity = NULL;
 					if(m_iBarbarianTribe >= 0 && pNewPlot->getPlotCity() != NULL && pNewPlot->getOwner() == getOwner())
 					{
-						CvBarbarianTribes::DoCityCaptured(*this, pNewPlot->getPlotCity()->GetID());
+						CvBarbarianTribes::DoCityCaptured(*this, pNewPlot->getPlotCity()->GetID(), eOldCityOwner, iOldCityID);
 					}
 					PromotionRank::OnCityCaptured(*this, iX, iY);
 				}

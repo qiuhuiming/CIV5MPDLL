@@ -534,6 +534,7 @@ function test.toll()
     equal(k.Burned, before + 1, "cities burned")
     local dead = alive - count(t, all)
     assert(dead > 0, "nobody has fallen")
+    assert(#k.Units < SET.BARBARIAN_INVASION_MIN_UNITS, "a full army would not need the pursuit exception")
     equal(k.Strategy, INVADE, "strategy")
     equal(k.TargetCityID, NEXT:GetPlotCity():GetID(), "the next city")
     for _, unit in ipairs(k.Units) do assert(barb:GetUnitByID(unit), "a dead one is on the list") end
@@ -564,18 +565,111 @@ function test.losses()
     equal(k.NextTurn, turns + scaled(SET.BARBARIAN_TRIBE_PAUSE_TURNS), "next campaign")
 end
 
--- If they cannot take the city any more and there is no other one, they stay in front of it for as long as they said
+-- Old cores do not expose a deadline. Estimate their march on this flat map to demonstrate the old behaviour.
+local function stallDeadline(first)
+    local siegeOnly = first.PhaseTurn + scaled(SET.BARBARIAN_INVASION_SIEGE_TURNS)
+    local deadline = first.StallUntil or (siegeOnly + math.floor(far(HOME, TARGET) / 2) + SET.CITY_ATTACK_RANGE)
+    assert(deadline > siegeOnly and deadline < first.CommitUntil, "allow a march, but not a whole commitment")
+    return deadline
+end
+
+-- A full army that cannot take its only target withdraws at the stall deadline, even during its commitment.
 function test.hopeless()
     local city, t = target(true), troops(many(ARMY, 300))
-    local until_turn = turn().CommitUntil
-    equal(tribe().Strategy, INVADE, "strategy")
+    local first = turn()
+    equal(first.Strategy, INVADE, "strategy")
+    local deadline = stallDeadline(first)
     for _, piece in ipairs(t) do power(live(piece), 1) end
+    local strength = king():GetBaseCombatStrength()
     upkeep = function() healall(t); heal(king(), math.floor(king():GetMaxHitPoints() * 0.55)); king():SetBaseCombatStrength(1); city:SetDamage(0) end
-    while now() < until_turn do
+    while now() < deadline do
         local k = turn()
-        equal(k.Strategy, INVADE, "strategy before the time is up")
+        equal(k.Strategy, INVADE, "strategy before the stall deadline")
+        equal(k.StallUntil, first.StallUntil, "a new march order buys no time")
     end
-    equal(turn().Strategy, GATHER, "strategy when the time is up")
+    local k = turn()
+    king():SetBaseCombatStrength(strength)
+    equal(k.Strategy, GATHER, "strategy at the stall deadline")
+    equal(first.StallUntil, deadline, "time for the march and the siege")
+    equal(k.NextTurn, deadline + scaled(SET.BARBARIAN_TRIBE_PAUSE_TURNS), "pause after a stalled invasion")
+end
+
+-- Place the whole army within meeting distance. Hold it still so the tests control damage and casualties.
+local function stationarySiege()
+    local city, t = target(true), troops(many(ARMY, 300))
+    upkeep = function()
+        king():SetMoves(0)
+        for _, piece in ipairs(t) do if live(piece) then live(piece):SetMoves(0) end end
+    end
+    local k = turn()
+    equal(k.Strategy, INVADE, "strategy")
+    equal(k.TargetCityID, city:GetID(), "first target")
+    equal(#k.Units, SET.BARBARIAN_INVASION_MIN_UNITS, "troops before the siege")
+    local places = ring(TARGET, 3)
+    for i, unit in ipairs(k.Units) do
+        local p = assert(places[i], "no room for the army")
+        barb:GetUnitByID(unit):SetXY(p:GetX(), p:GetY())
+    end
+    equal(turn().Phase, ATTACK, "siege before the defenders arrive")
+    return k, city
+end
+
+-- A defender ties up the entire army at the first city, but cannot protect the second one.
+-- Count healthy troops only, even when the nominal roster is still full.
+function test.blocked()
+    local k = stationarySiege()
+    found(RIVAL, NEXT)
+    put(RIVAL, "WARRIOR", at(6, 0), 9000)
+    heal(barb:GetUnitByID(k.Units[1]), 1)
+    local stopped = now()
+    k = turn()
+    equal(k.Strategy, GATHER, "seven fit soldiers cannot switch to an easier target")
+    equal(k.NextTurn, stopped + scaled(SET.BARBARIAN_TRIBE_PAUSE_TURNS), "pause after a blocked attack")
+end
+
+-- Eight fit soldiers may switch, but the march does not restart the clock. Losing the new target
+-- without taking it does not entitle seven survivors to pursue the first city.
+function test.redirect()
+    local first = stationarySiege()
+    local other = found(RIVAL, NEXT)
+    local defender = put(RIVAL, "WARRIOR", at(6, 0), 9000)
+    local k = turn()
+    equal(k.Strategy, INVADE, "strategy with a full army")
+    equal(k.TargetCityID, other:GetID(), "switch to the undefended city")
+    equal(k.StallUntil, first.StallUntil, "time left after switching targets")
+    equal(k.CommitUntil, first.CommitUntil, "commitment after switching targets")
+    remove(defender)
+    remove({owner = BARB, id = k.Units[1]})
+    other:Kill()
+    local took = tribe().TookTarget
+    equal(turn().Strategy, GATHER, "seven survivors after the target vanished")
+    equal(took, 0, "a vanished city is not a conquest")
+end
+
+-- New damage grants more time. Repeating the same damage after healing does not.
+function test.progress()
+    local first, city = stationarySiege()
+    local deadline = stallDeadline(first)
+    local delay = scaled(SET.BARBARIAN_INVASION_SIEGE_TURNS)
+    local hold, damage = upkeep, 0
+    upkeep = function()
+        hold()
+        city:SetDamage(damage)  -- after the owner's healing and before the tribe's review
+    end
+    while now() < deadline - 1 do equal(turn().Strategy, INVADE, "waiting for the first blow") end
+    local extended = now() + delay
+    damage = 40
+    local k = turn()
+    equal(first.StallUntil, deadline, "initial deadline")
+    equal(k.BestDamage, 40, "new damage record")
+    equal(k.StallUntil, extended, "extra time for progress")
+    for _, nextDamage in ipairs({0, 40}) do
+        damage = nextDamage
+        k = turn()
+        equal(k.Strategy, INVADE, "progress carries the siege past the old deadline")
+        equal(k.BestDamage, 40, "best damage after healing")
+        equal(k.StallUntil, extended, "repeating damage buys no time")
+    end
 end
 
 -- The king fights in the front line. Badly wounded he withdraws to his army, but not home, and heals there like those beside him
@@ -2548,7 +2642,7 @@ function test.special()
 end
 
 -- ------------------------------------------------------------------ run them one after the other
-local ORDER = {"release", "birth", "ranks", "gather", "invade", "weak", "raid", "burn", "toll", "losses", "hopeless", "king", "careful", "places", "discount", "reinforce", "upgrade", "heal", "bay", "range", "home", "ransom", "warning", "kings", "together", "purge", "orphans", "minor", "kind", "overflow", "grow"}
+local ORDER = {"release", "birth", "ranks", "gather", "invade", "weak", "raid", "burn", "toll", "losses", "hopeless", "blocked", "redirect", "progress", "king", "careful", "places", "discount", "reinforce", "upgrade", "heal", "bay", "range", "home", "ransom", "warning", "kings", "together", "purge", "orphans", "minor", "kind", "overflow", "grow"}
 if GameInfo.BarbarianKings({Type = "BARBARIAN_KING_ROLLO"})() then test, ORDER = fleet, {"invade", "raid", "train", "grow"} end
 for _, which in ipairs(KING_TEST or ORDER) do T.order[#T.order + 1] = which end
 
