@@ -11129,6 +11129,15 @@ bool CvUnit::found()
 	}
 #endif
 
+	// The base city already includes all normal new-city policy bonuses.
+	if (GetExtraPopConsume() >= 2 && getUnitType() == (UnitTypes)GC.getInfoTypeForString("UNIT_ASSYRIAN_DEPORTEE", true))
+	{
+		const PromotionTypes marker = (PromotionTypes)GC.getInfoTypeForString("PROMOTION_ASSYRIAN_DEPORTEE", true);
+		CvCity* city = pPlot->getPlotCity();
+		if (city && city->getOwner() == getOwner() && marker != NO_PROMOTION && isHasPromotion(marker))
+			city->changePopulation(1);
+	}
+
 #if defined(MOD_AI_SECONDARY_SETTLERS)
 	if (IsCombatUnit()) {
 		// CUSTOMLOG("  ... success!  They founded %s", plot()->getPlotCity()->getName().c_str());
