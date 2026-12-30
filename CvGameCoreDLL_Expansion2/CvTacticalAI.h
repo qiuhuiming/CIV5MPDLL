@@ -302,6 +302,7 @@ public:
 		m_iDominanceZoneID = -1;
 		m_pAuxData = NULL;
 		m_iAuxData = 0;
+		SetSPFocus(IDInfo());
 	};
 	inline bool operator<(const CvTacticalTarget& target) const
 	{
@@ -374,6 +375,17 @@ public:
 		m_iAuxData = iAuxData;
 	}
 
+	// A queued attack copies this target. Never retain a defender pointer across combat.
+	void SetSPFocus(IDInfo focus, bool survive = false, bool trade = false)
+	{
+		m_kSPFocus = focus;
+		m_bSPSurvive = survive;
+		m_bSPTrade = trade;
+	}
+	IDInfo GetSPFocus() const { return m_kSPFocus; }
+	bool SPMustSurvive() const { return m_bSPSurvive; }
+	bool SPMustTradeEvenly() const { return m_bSPTrade; }
+
 private:
 	AITacticalTargetType m_eTargetType;
 	int m_iTargetX;
@@ -382,6 +394,9 @@ private:
 	void* m_pAuxData;
 	int m_iAuxData;
 	int m_iDominanceZoneID;
+	IDInfo m_kSPFocus;
+	bool m_bSPSurvive;
+	bool m_bSPTrade;
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -788,7 +803,7 @@ public:
 	void InitializeQueuedAttacks();
 	bool QueueAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bRanged, bool bCityAttack);
 	void LaunchAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bFirstAttack, bool bRanged, bool bCityAttack);
-	void CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack=false);
+	void CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack=false, bool bRangedResult=false);
 	int PlotAlreadyTargeted(CvPlot* pPlot);
 	bool IsInQueuedAttack(const CvUnit* pAttacker);
 	bool IsCityInQueuedAttack(const CvCity* pAttackCity);
@@ -915,7 +930,7 @@ private:
 #if defined(MOD_AI_SMART_V3)
 	public: int SamePlotFound(vector<CvPlot*> plotData, CvPlot* plotXy);
 	void GetBestPlot(CvPlot*& outputPlot, vector<CvPlot*> plotsToCheck);
-	CvPlot* GetBestRepositionPlot(UnitHandle unitH, CvPlot* plotTarget);
+	CvPlot* GetBestRepositionPlot(UnitHandle unitH, CvPlot* plotTarget, bool log = true);
 #endif
 	void TurnOffMove(TacticalAIMoveTypes eType);
 	bool FindUnitsForThisMove(TacticalAIMoveTypes eMove, CvPlot* pTargetPlot, int iNumTurnsAway=0, bool bRangedOnly=false);

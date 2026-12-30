@@ -501,7 +501,8 @@ bool CvCivArmies::DoTurn()
 {
 	if(m_bActing)
 		return false;
-	if(!HasWork())
+	// Guard the shared field-army module here too, including after loading a save with Smart War off.
+	if(!m_pPlayer || !IsActive(*m_pPlayer) || !HasWork())
 		return true;
 	m_bActing = true;
 	bool bDone = FieldArmy::DoTurn(*this);

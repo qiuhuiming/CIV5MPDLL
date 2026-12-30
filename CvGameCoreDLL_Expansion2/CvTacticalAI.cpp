@@ -3156,6 +3156,173 @@ void CvTacticalAI::InitializeQueuedAttacks()
 	m_iCurrentSeriesID = 0;
 }
 
+namespace
+{
+bool SPUnitTarget(CvTacticalTarget& target)
+{
+	const AITacticalTargetType type = target.GetTargetType();
+	return type == AI_TACTICAL_TARGET_HIGH_PRIORITY_UNIT || type == AI_TACTICAL_TARGET_MEDIUM_PRIORITY_UNIT ||
+		type == AI_TACTICAL_TARGET_LOW_PRIORITY_UNIT;
+}
+
+// Mirror Attack(), AttackRanged()/AttackAir() and CvCity::rangeStrike(). A plot's
+// first visible unit need not be its defender, even for two attacks in the same turn.
+CvUnit* SPStrikeDefender(CvPlayer* player, CvPlot* plot, CvUnit* unit, CvCity* city, bool ranged)
+{
+	if(!plot || plot->isCity() || !plot->isVisible(player->getTeam(), false))
+		return NULL;
+	CvUnit* defender = city ? city->rangedStrikeTarget(plot) :
+		ranged ? unit->airStrikeTarget(*plot, true) :
+		plot->getBestDefender(NO_PLAYER, player->GetID(), unit, true).pointer();
+	if(!defender || defender->isDelayedDeath() || defender->IsDead() || !defender->IsCanDefend() ||
+		!GET_TEAM(player->getTeam()).isAtWar(defender->getTeam()))
+		return NULL;
+	return defender;
+}
+
+bool SPApproachOpen(CvUnit* unit, CvPlot* post)
+{
+	return post && post->isVisible(unit->getTeam(), false) && unit->canMoveInto(*post, CvUnit::MOVEFLAG_DESTINATION) &&
+		TurnsToReachTarget(UnitHandle(unit), post, false, false, false, 0) == 0;
+}
+
+// Estimate the first *visible* defensive shot in combat's direction order.
+// The combat resolver may search fogged tiles and invoke Lua permission hooks.
+// A forecast must do neither. A stack mate may be the actual recipient.
+int SPVisibleSupportDamage(CvUnit* attacker, CvUnit* defender)
+{
+	CvPlot* from = attacker->plot();
+	if(GC.getFIRE_SUPPORT_DISABLED() == 1 || from->isCity())
+		return 0;
+	for(int d = 0; d < NUM_DIRECTION_TYPES; ++d)
+	{
+		CvPlot* post = plotDirection(defender->getX(), defender->getY(), (DirectionTypes)d);
+		if(!post || !post->isVisible(attacker->getTeam(), false))
+			continue;
+		for(int i = 0; i < post->getNumUnits(); ++i)
+		{
+			CvUnit* gun = post->getUnitByIndex(i);
+			if(!gun || gun->isInvisible(attacker->getTeam(), false) || gun->getOwner() != defender->getOwner() ||
+				gun->isDelayedDeath() || !gun->canRangeStrike() || !gun->canEverRangeStrikeAt(from->getX(), from->getY()))
+				continue;
+			CvUnit* recipient = gun->airStrikeTarget(*from, true);
+			if(!recipient)
+				continue;
+#if defined(MOD_API_UNIT_CANNOT_BE_RANGED_ATTACKED)
+			if(recipient->IsCannotBeRangedAttacked())
+				continue;
+#endif
+			return recipient == attacker ? gun->GetRangeCombatDamage(attacker, NULL, false) : 0;
+		}
+	}
+	return 0;
+}
+
+struct SPStrike
+{
+	CvUnit* defender;
+	int attack, defense, damage, loss, enemySupport, ownSupport;
+};
+
+// No random rolls. After staging the units and again at dispatch, recompute
+// from the actual hex, including river, flank and defender-specific promotions.
+bool SPPreviewStrike(CvPlayer* player, CvPlot* plot, CvUnit* unit, CvCity* city, bool ranged,
+	CvPlot* from, SPStrike& hit)
+{
+	if(!city && (!unit || unit->isDelayedDeath() || unit->isOutOfAttacks() || !unit->canMove() || unit->IsCityAttackOnly()))
+		return false;
+	CvUnit* defender = SPStrikeDefender(player, plot, unit, city, ranged);
+	if(!defender)
+		return false;
+	hit.defender = defender;
+	if(ranged && !city && unit->getDomainType() == DOMAIN_AIR)
+	{
+		// Base air strike only. Interception is resolved separately.
+		hit.damage = unit->GetAirCombatDamage(defender, NULL, false);
+		hit.loss = defender->GetAirStrikeDefenseDamage(unit, false);
+		return hit.damage > 0;
+	}
+	if(city || ranged)
+	{
+		hit.damage = city ? city->rangeCombatDamage(defender, NULL, false) : unit->GetRangeCombatDamage(defender, NULL, false);
+		return hit.damage > 0;
+	}
+	if(!from || SPDistance(from, plot) != 1 || !unit->IsCanAttackWithMove())
+		return false;
+	if(from == unit->plot() && (!unit->IsCanAttackWithMoveNow() || !unit->canMoveInto(*plot, CvUnit::MOVEFLAG_ATTACK)))
+		return false;
+
+	hit.attack = unit->GetMaxAttackStrength(from, plot, defender);
+	hit.defense = defender->GetMaxDefenseStrength(plot, unit);
+	if(unit->isRangedSupportFire() && unit->airStrikeTarget(*plot, true) == defender)
+	{
+		hit.ownSupport = unit->GetRangeCombatDamage(defender, NULL, false, 0, true);
+		if(hit.ownSupport >= defender->GetCurrHitPoints())
+		{
+			hit.damage = hit.ownSupport;
+			return true;
+		}
+	}
+	if(from == unit->plot())
+	{
+		hit.enemySupport = SPVisibleSupportDamage(unit, defender);
+		if(hit.enemySupport >= unit->GetCurrHitPoints())
+			return false;
+	}
+	// Quick combat generates the melee roll before defensive fire. Animated
+	// combat queues a fresh melee attack after that shot has resolved.
+	const int wounds = unit->getDamage() + (CvPreGame::quickCombat() ? 0 : hit.enemySupport);
+	hit.damage = hit.ownSupport + unit->getCombatDamage(hit.attack, hit.defense, wounds, false, false, false);
+	hit.loss = hit.enemySupport + defender->getCombatDamage(hit.defense, hit.attack, defender->getDamage() + hit.ownSupport, false, false, false);
+	return hit.damage > 0;
+}
+
+bool SPReadyStrike(CvPlayer* player, CvTacticalTarget& target, CvPlot* plot, CvUnit* unit, CvCity* city,
+	bool ranged, SPStrike& hit)
+{
+	if(!SPPreviewStrike(player, plot, unit, city, ranged, city ? city->plot() : unit->plot(), hit) ||
+		hit.defender->GetIDInfo() != target.GetSPFocus())
+		return false;
+	if(city)
+		return city->canRangeStrikeAt(plot->getX(), plot->getY());
+	if(ranged && !unit->canRangeStrikeAt(plot->getX(), plot->getY()))
+		return false;
+	return (!target.SPMustSurvive() || hit.loss < unit->GetCurrHitPoints()) &&
+		(!target.SPMustTradeEvenly() || hit.damage >= hit.loss);
+}
+
+// Safe and protected bombardments build their own queue outside ExecuteAttack.
+// Lock its focus to the first shot and re-evaluate it in LaunchAttack too.
+bool SPBindBombard(CvPlayer* player, CvTacticalTarget& target, CvPlot* plot, CvUnit* unit)
+{
+	if(!UseSPTactics(player) || !SPUnitTarget(target))
+		return true;
+	CvUnit* defender = SPStrikeDefender(player, plot, unit, NULL, true);
+	if(!defender)
+		return false;
+	if(target.GetSPFocus().isInvalid())
+		target.SetSPFocus(defender->GetIDInfo());
+	return defender->GetIDInfo() == target.GetSPFocus();
+}
+
+void SPLogStrike(CvPlayer* player, CvPlot* plot, CvUnit* unit, CvCity* city, bool ranged, bool first, const SPStrike& hit)
+{
+	if(!GC.getLogging() || !GC.getAILogging())
+		return;
+	CvUnit* head = plot->getVisibleEnemyDefender(player->GetID());
+	CvPlot* from = city ? city->plot() : unit->plot();
+	const int oldStrength = ranged || city ? 0 : unit->GetMaxAttackStrength(NULL, plot, NULL);
+	// turn, attacker, site, old defender, actual pairing, city/ranged/initial,
+	// origin, old/new attack strength, defense, damage, loss, enemy/own support.
+	FILogFile* log = LOGFILEMGR.GetLog("SPUnitPreview.csv", FILogFile::kDontTimeStamp);
+	log->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+		GC.getGame().getGameTurn(), player->GetID(), city ? city->GetID() : unit->GetID(), plot->getX(), plot->getY(),
+		head ? head->getOwner() : NO_PLAYER, head ? head->GetID() : -1, hit.defender->getOwner(), hit.defender->GetID(),
+		(int)(city != NULL), (int)ranged, (int)first, from->getX(), from->getY(), oldStrength, hit.attack, hit.defense,
+		hit.damage, hit.loss, hit.enemySupport, hit.ownSupport);
+}
+}
+
 /// Queue up the attack - return TRUE if first attack on this target
 bool CvTacticalAI::QueueAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bRanged, bool bCityAttack)
 {
@@ -3221,6 +3388,20 @@ void CvTacticalAI::LaunchAttack(void* pAttacker, CvTacticalTarget* pTarget, bool
 	else
 	{
 		pUnit = UnitHandle((CvUnit*)pAttacker);
+	}
+
+	if(UseSPTactics(m_pPlayer) && SPUnitTarget(*pTarget))
+	{
+		CvPlot* plot = GC.getMap().plot(pTarget->GetTargetX(), pTarget->GetTargetY());
+		SPStrike hit = {};
+		if(!SPReadyStrike(m_pPlayer, *pTarget, plot, pUnit.pointer(), pCity, bRanged, hit))
+		{
+			// Damage can change the best defender. Release this attacker and
+			// give the next one its own check against the original focus.
+			CombatResolved(pAttacker, false, bCityAttack);
+			return;
+		}
+		SPLogStrike(m_pPlayer, plot, pUnit.pointer(), pCity, bRanged, bFirstAttack, hit);
 	}
 
 	if(!bCityAttack && pTarget->GetTargetType() == AI_TACTICAL_TARGET_CITY && UseSPTactics(m_pPlayer))
@@ -3379,7 +3560,7 @@ static bool IsLiveQueuedUnit(CvPlayer* player, void* attacker)
 }
 
 /// Handles notification that an attack has been resolved (so can queue another)
-void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack)
+void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack, bool bRangedResult)
 {
 	int iSeriesID = 0;
 	bool bFoundIt = false;
@@ -3419,6 +3600,13 @@ void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityA
 		{
 			return;
 		}
+
+		// A musket's opening shot and melee are a single queued attack.
+		// Advancing on the shot can launch the next unit recursively before
+		// melee even starts. A lethal opening shot has no melee callback.
+		if(bRangedResult && !bVictorious && !bCityAttack && !nextToErase->IsRanged() &&
+			UseSPTactics(m_pPlayer) && SPUnitTarget(*nextToErase->GetTarget()) && pUnit->isRangedSupportFire())
+			return;
 
 		// If this attacker gets multiple attacks, release him to be processed again
 		if(!bCityAttack && (pUnit->canMoveAfterAttacking() || !pUnit->isOutOfAttacks()) && pUnit->getMoves() > 0)
@@ -4898,8 +5086,9 @@ bool CvTacticalAI::PlotCaptureCityMoves()
 									threat.SetTargetY(threatPlot->getY());
 									threat.SetAuxIntData(counter->GetCurrHitPoints());
 									m_CurrentMoveCities.clear();
-									if(FindUnitsWithinStrikingDistance(threatPlot, 1, 0, false) &&
-										ComputeTotalExpectedDamage(&threat, threatPlot) >= threat.GetAuxIntData())
+									const int forecast = FindUnitsWithinStrikingDistance(threatPlot, 1, 0, false) ?
+										ComputeTotalExpectedDamage(&threat, threatPlot) : 0;
+									if(forecast >= threat.GetAuxIntData() && threat.GetSPFocus() == counter->GetIDInfo())
 									{
 										if(bLog)
 										{
@@ -5072,7 +5261,18 @@ void CvTacticalAI::PlotDestroyUnitMoves(AITacticalTargetType targetType, bool bM
 			if(bUnitCanAttack || bCityCanAttack)
 			{
 				iExpectedDamage = ComputeTotalExpectedDamage(pTarget, pPlot);
-				iExpectedDamage += ComputeTotalExpectedBombardDamage(pDefender);
+				if(UseSPTactics(m_pPlayer))
+				{
+					// SPPlanVolley has already included cities that hit this defender.
+					pDefender = getUnit(pTarget->GetSPFocus());
+					if(!pDefender)
+					{
+						pTarget = GetNextZoneTarget();
+						continue;
+					}
+				}
+				else
+					iExpectedDamage += ComputeTotalExpectedBombardDamage(pDefender);
 				iRequiredDamage = pDefender->GetCurrHitPoints();
 				pTarget->SetAuxIntData(iRequiredDamage);
 
@@ -9090,6 +9290,13 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 	}
 
 	// How much damage do we still need to inflict?
+	const bool spUnit = UseSPTactics(m_pPlayer) && SPUnitTarget(*pTarget);
+	if(spUnit)
+	{
+		if(pTarget->GetSPFocus().isInvalid())
+			return;
+		pTarget->SetSPFocus(pTarget->GetSPFocus(), bMustSurviveAttack, bInflictWhatWeTake);
+	}
 	const bool spSiege = pTarget->GetTargetType() == AI_TACTICAL_TARGET_CITY && UseSPTactics(m_pPlayer);
 	if(spSiege && !IsSPEnemyCity(m_pPlayer, *pTarget, pTargetPlot))
 		return;
@@ -9159,6 +9366,13 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 		CvCity* pCity = m_pPlayer->getCity(m_CurrentMoveCities[iI].GetID());
 		if(pCity != NULL)
 		{
+			if(spUnit)
+			{
+				SPStrike hit = {};
+				if(!SPReadyStrike(m_pPlayer, *pTarget, pTargetPlot, NULL, pCity, true, hit))
+					continue;
+				m_CurrentMoveCities[iI].SetExpectedTargetDamage(hit.damage);
+			}
 			if(QueueAttack(pCity, pTarget, true /*bRanged*/, true /*bCity*/))
 			{
 				pFirstAttacker = (void*)pCity;
@@ -9245,7 +9459,7 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 
 								for (it = plotList.begin(); it != plotList.end(); it++)
 								{
-									if (TurnsToReachTarget(pUnit, *it, false /*bReusePaths*/, false /*bIgnoreUnits*/, true /*bIgnoreStacking*/, 0) == 0)
+									if (spUnit ? SPApproachOpen(pUnit.pointer(), *it) : TurnsToReachTarget(pUnit, *it, false, false, true, 0) == 0)
 									{
 										// Move up there
 										pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), (*it)->getX(), (*it)->getY());
@@ -9370,6 +9584,13 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 									if(pUnit->canMove() && pUnit->canRangeStrikeAt(pTargetPlot->getX(), pTargetPlot->getY()))
 									{
 										// Queue up this attack
+										if(spUnit)
+										{
+											SPStrike hit = {};
+											if(!SPReadyStrike(m_pPlayer, *pTarget, pTargetPlot, pUnit.pointer(), NULL, true, hit))
+												continue;
+											m_CurrentMoveUnits[iI].SetExpectedTargetDamage(hit.damage);
+										}
 										if(QueueAttack((void*)pUnit.pointer(), pTarget, true /*bRanged*/, false /*bCity*/))
 										{
 											pFirstAttacker = (void*)pUnit.pointer();
@@ -9422,6 +9643,13 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 										if(pUnit->canMove() && pUnit->canRangeStrikeAt(pTargetPlot->getX(), pTargetPlot->getY()))
 										{
 											// Queue up this attack
+											if(spUnit)
+											{
+												SPStrike hit = {};
+												if(!SPReadyStrike(m_pPlayer, *pTarget, pTargetPlot, pUnit.pointer(), NULL, true, hit))
+													continue;
+												m_CurrentMoveUnits[iI].SetExpectedTargetDamage(hit.damage);
+											}
 											if(QueueAttack((void*)pUnit.pointer(), pTarget, true /*bRanged*/, false /*bCity*/))
 											{
 												pFirstAttacker = (void*)pUnit.pointer();
@@ -9522,6 +9750,9 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 					// keyed by attacker, so never reserve a second strike with that unit.
 					if(UseSPTactics(m_pPlayer) && (pUnit->isDelayedDeath() || pUnit->isOutOfAttacks() || IsInQueuedAttack(pUnit.pointer())))
 						continue;
+					// Never fall back to melee with a forecast for a ranged shot.
+					if(spUnit && pUnit->IsCanAttackRanged())
+						continue;
 					if(spSiege && ((!captureOnly && pUnit->IsCanAttackRanged() && pUnit->GetID() != capturer) ||
 						!CanTakeSPCity(pUnit.pointer()) || !pUnit->canMoveInto(*pTargetPlot, CvUnit::MOVEFLAG_ATTACK)))
 						continue;
@@ -9554,6 +9785,14 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 									SPLogWave(*this, "Assault", wave, pTargetPlot, pUnit->GetID(), health);
 								}
 								// Queue up this attack
+								if(spUnit)
+								{
+									SPStrike hit = {};
+									if(!SPStillThere(m_pPlayer, m_CurrentMoveUnits[iI].GetID()) ||
+										!SPReadyStrike(m_pPlayer, *pTarget, pTargetPlot, pUnit.pointer(), NULL, false, hit))
+										continue;
+									m_CurrentMoveUnits[iI].SetExpectedTargetDamage(hit.damage);
+								}
 								if(QueueAttack((void*)pUnit.pointer(), pTarget, false /*bRanged*/, false /*bCity*/))
 								{
 									pFirstAttacker = (void*)pUnit.pointer();
@@ -9581,7 +9820,7 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 								std::vector<CvPlot *>::iterator it;
 								for (it = plotList.begin(); it != plotList.end(); it++)
 								{
-									if (TurnsToReachTarget(pUnit, *it, false /*bReusePaths*/, false /*bIgnoreUnits*/, true /*bIgnoreStacking*/, 0) == 0)
+									if (spUnit ? SPApproachOpen(pUnit.pointer(), *it) : TurnsToReachTarget(pUnit, *it, false, false, true, 0) == 0)
 									{
 										// Move up there
 										pUnit->PushMission(CvTypes::getMISSION_MOVE_TO(), (*it)->getX(), (*it)->getY());
@@ -9618,6 +9857,14 @@ void CvTacticalAI::ExecuteAttack(CvTacticalTarget* pTarget, CvPlot* pTargetPlot,
 						if (bQueueAttackNow)
 						{
 							// Queue up this attack
+							if(spUnit)
+							{
+								SPStrike hit = {};
+								if(!SPStillThere(m_pPlayer, m_CurrentMoveUnits[iI].GetID()) ||
+									!SPReadyStrike(m_pPlayer, *pTarget, pTargetPlot, pUnit.pointer(), NULL, false, hit))
+									continue;
+								m_CurrentMoveUnits[iI].SetExpectedTargetDamage(hit.damage);
+							}
 							if(QueueAttack((void*)pUnit.pointer(), pTarget, false /*bRanged*/, false /*bCity*/))
 							{
 								pFirstAttacker = (void*)pUnit.pointer();
@@ -10603,6 +10850,13 @@ bool CvTacticalAI::ExecuteSafeBombards(CvTacticalTarget& kTarget)
 		return false;
 	}
 
+	const bool spUnit = UseSPTactics(m_pPlayer) && SPUnitTarget(kTarget);
+	if(spUnit)
+	{
+		kTarget.SetSPFocus(IDInfo());
+		if(!pTargetPlot || pTargetPlot->isCity() || !pTargetPlot->isVisible(m_pPlayer->getTeam(), false))
+			return false;
+	}
 	// Get required damage on unit target
 	pDefender = pTargetPlot->getVisibleEnemyDefender(m_pPlayer->GetID());
 #if defined(MOD_AI_SMART_V3)
@@ -10617,7 +10871,14 @@ bool CvTacticalAI::ExecuteSafeBombards(CvTacticalTarget& kTarget)
 		bCityCanAttack = FindCitiesWithinStrikingDistance(pTargetPlot);
 		if(bCityCanAttack)
 		{
-			ComputeTotalExpectedBombardDamage(pDefender);
+			if(spUnit)
+			{
+				m_CurrentMoveUnits.clear();
+				if(ComputeTotalExpectedDamage(&kTarget, pTargetPlot) > 0)
+					iRequiredDamage = kTarget.GetAuxIntData();
+			}
+			else
+				ComputeTotalExpectedBombardDamage(pDefender);
 
 			// Start by applying damage from city bombards
 			for(unsigned int iI = 0; iI < m_CurrentMoveCities.size() && iRequiredDamage > 0; iI++)
@@ -10690,7 +10951,8 @@ bool CvTacticalAI::ExecuteSafeBombards(CvTacticalTarget& kTarget)
 					}
 				}
 
-				if(pUnit->canMove() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()))
+				if(pUnit->canMove() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()) &&
+					SPBindBombard(m_pPlayer, kTarget, pTargetPlot, pUnit.pointer()))
 				{
 					if(GC.getLogging() && GC.getAILogging())
 					{
@@ -10786,7 +11048,8 @@ bool CvTacticalAI::ExecuteSafeBombards(CvTacticalTarget& kTarget)
 												}
 											}
 
-											if(pUnit->canMove() && !pUnit->isOutOfAttacks() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()))
+											if(pUnit->canMove() && !pUnit->isOutOfAttacks() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()) &&
+												SPBindBombard(m_pPlayer, kTarget, pTargetPlot, pUnit.pointer()))
 											{
 												if(GC.getLogging() && GC.getAILogging())
 												{
@@ -10860,6 +11123,12 @@ bool CvTacticalAI::ExecuteOneProtectedBombard(CvTacticalTarget& kTarget)
 		return false;
 	}
 
+	if(UseSPTactics(m_pPlayer) && SPUnitTarget(kTarget))
+	{
+		kTarget.SetSPFocus(IDInfo());
+		if(!pTargetPlot || pTargetPlot->isCity() || !pTargetPlot->isVisible(m_pPlayer->getTeam(), false))
+			return false;
+	}
 	CvCity* pCity = pTargetPlot->getPlotCity();
 	if(pCity != NULL)
 	{
@@ -11066,7 +11335,8 @@ bool CvTacticalAI::ExecuteOneProtectedBombard(CvTacticalTarget& kTarget)
 					}
 				}
 
-				if(pUnit->canMove() && !pUnit->isOutOfAttacks() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()))
+				if(pUnit->canMove() && !pUnit->isOutOfAttacks() && pUnit->canRangeStrikeAt(kTarget.GetTargetX(), kTarget.GetTargetY()) &&
+					SPBindBombard(m_pPlayer, kTarget, pTargetPlot, pUnit))
 				{
 					if(GC.getLogging() && GC.getAILogging())
 					{
@@ -11862,7 +12132,7 @@ void CvTacticalAI::GetBestPlot(CvPlot*& outputPlot, vector<CvPlot*> plotsToCheck
 }
 
 //AMS: Get best plot of the array of possible plots, based on plot danger.
-CvPlot* CvTacticalAI::GetBestRepositionPlot(UnitHandle unitH, CvPlot* plotTarget)
+CvPlot* CvTacticalAI::GetBestRepositionPlot(UnitHandle unitH, CvPlot* plotTarget, bool log)
 {
 	CvPlot* pBestRepositionPlot = NULL;
 	std::vector<CvPlot*> movePlotList;
@@ -11887,7 +12157,7 @@ CvPlot* CvTacticalAI::GetBestRepositionPlot(UnitHandle unitH, CvPlot* plotTarget
 
 	if(movePlotList.size() >= 1)
 	{
-		if(GC.getLogging() && GC.getAILogging())
+		if(log && GC.getLogging() && GC.getAILogging())
 		{
 			CvString strMsg;
 			strMsg.Format("Ranged unit out of range to target has found %d, alternate tiles to move and fire", movePlotList.size());
@@ -12609,9 +12879,134 @@ void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
 }
 #endif
 
+namespace
+{
+struct SPUnitVolley
+{
+	CvUnit* defender;
+	int damage;
+	std::vector<CvTacticalUnit> units;
+	std::vector<CvTacticalCity> cities;
+	std::vector<CvPlot*> approaches;
+	explicit SPUnitVolley(CvUnit* enemy) : defender(enemy), damage(0) {}
+};
+
+SPUnitVolley& SPUnitVolleyFor(std::vector<SPUnitVolley>& volleys, CvUnit* defender)
+{
+	for(size_t i = 0; i < volleys.size(); ++i)
+		if(volleys[i].defender == defender)
+			return volleys[i];
+	volleys.push_back(SPUnitVolley(defender));
+	return volleys.back();
+}
+
+// Budget one defender at a time. A different member of a stack is a new
+// decision, never extra damage credited to this one.
+int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
+{
+	CvPlayer* player = ai.m_pPlayer;
+	target.SetSPFocus(IDInfo());
+	if(!plot || plot->isCity() || !plot->isVisible(player->getTeam(), false))
+	{
+		ai.m_CurrentMoveUnits.clear();
+		ai.m_CurrentMoveCities.clear();
+		return 0;
+	}
+	std::vector<SPUnitVolley> volleys;
+	for(size_t i = 0; i < ai.m_CurrentMoveCities.size(); ++i)
+	{
+		CvTacticalCity candidate = ai.m_CurrentMoveCities[i];
+		CvCity* city = player->getCity(candidate.GetID());
+		SPStrike hit = {};
+		if(!city || ai.IsCityInQueuedAttack(city) || !SPPreviewStrike(player, plot, NULL, city, true, city->plot(), hit) ||
+			!city->canRangeStrikeAt(plot->getX(), plot->getY()))
+			continue;
+		SPUnitVolley& volley = SPUnitVolleyFor(volleys, hit.defender);
+		candidate.SetExpectedTargetDamage(hit.damage);
+		volley.cities.push_back(candidate);
+		volley.damage += hit.damage;
+	}
+	for(size_t i = 0; i < ai.m_CurrentMoveUnits.size(); ++i)
+	{
+		CvTacticalUnit candidate = ai.m_CurrentMoveUnits[i];
+		CvUnit* unit = player->getUnit(candidate.GetID());
+		if(!unit || unit->isDelayedDeath() || unit->isOutOfAttacks() || !unit->canMove() || ai.IsInQueuedAttack(unit))
+			continue;
+		const bool ranged = unit->IsCanAttackRanged();
+		CvPlot* from = unit->plot();
+		if(ranged && !unit->canEverRangeStrikeAt(plot->getX(), plot->getY()))
+		{
+#if defined(MOD_AI_SMART_V3)
+			if(!MOD_AI_SMART_V3 || unit->getDomainType() == DOMAIN_AIR ||
+				!ai.GetBestRepositionPlot(UnitHandle(unit), plot, false))
+#endif
+				continue;
+		}
+		else if(ranged && !unit->canRangeStrike() &&
+			(!unit->canSetUpForRangedAttack(NULL) || unit->getMoves() <= GC.getMOVE_DENOMINATOR() * unit->GetSetUpCostModifier() / 100))
+			continue;
+		if(!ranged && SPDistance(from, plot) != 1)
+		{
+			CvUnit* defender = SPStrikeDefender(player, plot, unit, NULL, false);
+			if(!defender)
+				continue;
+			SPUnitVolley& volley = SPUnitVolleyFor(volleys, defender);
+			from = NULL;
+			for(int d = 0; d < NUM_DIRECTION_TYPES; ++d)
+			{
+				CvPlot* post = plotDirection(plot->getX(), plot->getY(), (DirectionTypes)d);
+				if(std::find(volley.approaches.begin(), volley.approaches.end(), post) == volley.approaches.end() &&
+					SPApproachOpen(unit, post))
+				{
+					from = post;
+					break;
+				}
+			}
+			if(!from)
+				continue;
+		}
+		SPStrike hit = {};
+		if(!SPPreviewStrike(player, plot, unit, NULL, ranged, from, hit))
+			continue;
+#if defined(MOD_AI_SMART_V3)
+		if(MOD_AI_SMART_V3 && ranged && SPDistance(from, plot) > unit->GetRange())
+			hit.damage /= 2;
+#endif
+		SPUnitVolley& volley = SPUnitVolleyFor(volleys, hit.defender);
+		if(from != unit->plot())
+			volley.approaches.push_back(from);
+		candidate.SetExpectedTargetDamage(hit.damage);
+		candidate.SetExpectedSelfDamage(hit.loss);
+		volley.units.push_back(candidate);
+		volley.damage += hit.damage;
+	}
+
+	SPUnitVolley* best = NULL;
+	for(size_t i = 0; i < volleys.size(); ++i)
+	{
+		SPUnitVolley& v = volleys[i];
+		if(v.damage > 0 && (!best || (long long)v.damage * best->defender->GetCurrHitPoints() >
+			(long long)best->damage * v.defender->GetCurrHitPoints()))
+			best = &v;
+	}
+	ai.m_CurrentMoveUnits.clear();
+	ai.m_CurrentMoveCities.clear();
+	if(!best)
+		return 0;
+	ai.m_CurrentMoveUnits.swap(best->units);
+	ai.m_CurrentMoveCities.swap(best->cities);
+	target.SetSPFocus(best->defender->GetIDInfo());
+	target.SetAuxIntData(best->defender->GetCurrHitPoints());
+	return best->damage;
+}
+}
+
 /// Estimates the damage we can apply to a target
 int CvTacticalAI::ComputeTotalExpectedDamage(CvTacticalTarget* pTarget, CvPlot* pTargetPlot)
 {
+	if(UseSPTactics(m_pPlayer) && SPUnitTarget(*pTarget))
+		return SPPlanVolley(*this, *pTarget, pTargetPlot);
+
 	int rtnValue = 0;
 	int iExpectedDamage;
 	int iExpectedSelfDamage;
@@ -12735,10 +13130,16 @@ bool CvTacticalAI::IsExpectedToDamageWithRangedAttack(UnitHandle pAttacker, CvPl
 	}
 	else
 	{
-		UnitHandle pDefender = pTargetPlot->getBestDefender(NO_PLAYER, m_pPlayer->GetID());
+		UnitHandle pDefender;
+		if(UseSPTactics(m_pPlayer))
+			pDefender = SPStrikeDefender(m_pPlayer, pTargetPlot, pAttacker.pointer(), NULL, true);
+		else
+			pDefender = pTargetPlot->getBestDefender(NO_PLAYER, m_pPlayer->GetID());
 		if(pDefender)
 		{
-			iExpectedDamage = pAttacker->GetRangeCombatDamage(pDefender.pointer(), NULL, false);
+			iExpectedDamage = UseSPTactics(m_pPlayer) && pAttacker->getDomainType() == DOMAIN_AIR ?
+				pAttacker->GetAirCombatDamage(pDefender.pointer(), NULL, false) :
+				pAttacker->GetRangeCombatDamage(pDefender.pointer(), NULL, false);
 		}
 	}
 
