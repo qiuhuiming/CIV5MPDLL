@@ -3396,7 +3396,7 @@ static bool IsLiveQueuedUnit(CvPlayer* player, void* attacker)
 }
 
 /// Handles notification that an attack has been resolved (so can queue another)
-void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack)
+void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack, bool bRangedResult)
 {
 	int iSeriesID = 0;
 	bool bFoundIt = false;
@@ -3436,6 +3436,13 @@ void CvTacticalAI::CombatResolved(void* pAttacker, bool bVictorious, bool bCityA
 		{
 			return;
 		}
+
+		// A musket's opening shot and melee are a single queued attack.
+		// Advancing on the shot can launch the next unit recursively before
+		// melee even starts. A lethal opening shot has no melee callback.
+		if(bRangedResult && !bVictorious && !bCityAttack && !nextToErase->IsRanged() &&
+			UseSPTactics(m_pPlayer) && SPUnitTarget(*nextToErase->GetTarget()) && pUnit->isRangedSupportFire())
+			return;
 
 		// If this attacker gets multiple attacks, release him to be processed again
 		if(!bCityAttack && (pUnit->canMoveAfterAttacking() || !pUnit->isOutOfAttacks()) && pUnit->getMoves() > 0)
@@ -12710,22 +12717,22 @@ void CvTacticalAI::FindAirUnitsToAirSweep(CvPlot* pTarget)
 
 namespace
 {
-struct SPVolley
+struct SPUnitVolley
 {
 	CvUnit* defender;
 	int damage;
 	std::vector<CvTacticalUnit> units;
 	std::vector<CvTacticalCity> cities;
 	std::vector<CvPlot*> approaches;
-	explicit SPVolley(CvUnit* enemy) : defender(enemy), damage(0) {}
+	explicit SPUnitVolley(CvUnit* enemy) : defender(enemy), damage(0) {}
 };
 
-SPVolley& SPVolleyFor(std::vector<SPVolley>& volleys, CvUnit* defender)
+SPUnitVolley& SPUnitVolleyFor(std::vector<SPUnitVolley>& volleys, CvUnit* defender)
 {
 	for(size_t i = 0; i < volleys.size(); ++i)
 		if(volleys[i].defender == defender)
 			return volleys[i];
-	volleys.push_back(SPVolley(defender));
+	volleys.push_back(SPUnitVolley(defender));
 	return volleys.back();
 }
 
@@ -12741,7 +12748,7 @@ int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
 		ai.m_CurrentMoveCities.clear();
 		return 0;
 	}
-	std::vector<SPVolley> volleys;
+	std::vector<SPUnitVolley> volleys;
 	for(size_t i = 0; i < ai.m_CurrentMoveCities.size(); ++i)
 	{
 		CvTacticalCity candidate = ai.m_CurrentMoveCities[i];
@@ -12750,7 +12757,7 @@ int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
 		if(!city || ai.IsCityInQueuedAttack(city) || !SPPreviewStrike(player, plot, NULL, city, true, city->plot(), hit) ||
 			!city->canRangeStrikeAt(plot->getX(), plot->getY()))
 			continue;
-		SPVolley& volley = SPVolleyFor(volleys, hit.defender);
+		SPUnitVolley& volley = SPUnitVolleyFor(volleys, hit.defender);
 		candidate.SetExpectedTargetDamage(hit.damage);
 		volley.cities.push_back(candidate);
 		volley.damage += hit.damage;
@@ -12779,7 +12786,7 @@ int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
 			CvUnit* defender = SPStrikeDefender(player, plot, unit, NULL, false);
 			if(!defender)
 				continue;
-			SPVolley& volley = SPVolleyFor(volleys, defender);
+			SPUnitVolley& volley = SPUnitVolleyFor(volleys, defender);
 			from = NULL;
 			for(int d = 0; d < NUM_DIRECTION_TYPES; ++d)
 			{
@@ -12801,7 +12808,7 @@ int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
 		if(MOD_AI_SMART_V3 && ranged && SPDistance(from, plot) > unit->GetRange())
 			hit.damage /= 2;
 #endif
-		SPVolley& volley = SPVolleyFor(volleys, hit.defender);
+		SPUnitVolley& volley = SPUnitVolleyFor(volleys, hit.defender);
 		if(from != unit->plot())
 			volley.approaches.push_back(from);
 		candidate.SetExpectedTargetDamage(hit.damage);
@@ -12810,11 +12817,12 @@ int SPPlanVolley(CvTacticalAI& ai, CvTacticalTarget& target, CvPlot* plot)
 		volley.damage += hit.damage;
 	}
 
-	SPVolley* best = NULL;
+	SPUnitVolley* best = NULL;
 	for(size_t i = 0; i < volleys.size(); ++i)
 	{
-		SPVolley& v = volleys[i];
-		if(v.damage > 0 && (!best || v.damage * best->defender->GetCurrHitPoints() > best->damage * v.defender->GetCurrHitPoints()))
+		SPUnitVolley& v = volleys[i];
+		if(v.damage > 0 && (!best || (long long)v.damage * best->defender->GetCurrHitPoints() >
+			(long long)best->damage * v.defender->GetCurrHitPoints()))
 			best = &v;
 	}
 	ai.m_CurrentMoveUnits.clear();

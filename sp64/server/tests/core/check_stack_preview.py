@@ -8,8 +8,10 @@ import sys
 def check(run):
     logs = run / "Logs" if (run / "Logs").is_dir() else run / "run" / "Logs"
     files = {path.name.lower(): path for path in logs.iterdir()}
-    checks = re.findall(r"CHECK preview (\w+)((?: \d+){6})", files["lua.log"].read_text(errors="replace"))
-    assert sorted(name for name, _ in checks) == ["counter", "ranged", "stack"], checks
+    log = files["lua.log"].read_text(errors="replace")
+    checks = re.findall(r"CHECK preview (\w+)((?: \d+){6})", log)
+    damage = dict(re.findall(r"CHECK damage (\w+)((?: \d+){3})", log))
+    assert sorted(name for name, _ in checks) in (["counter", "ranged", "stack"], ["counter", "flank", "river"]), checks
     with files["spunitpreview.csv"].open() as stream:
         rows = [list(map(int, row)) for row in csv.reader(stream) if row]
     for name, data in checks:
@@ -19,11 +21,13 @@ def check(run):
         hit = hits[0]
         assert hit[5:9] == [2, head, 2, actual], (name, hit)
         assert hit[10] == int(name == "ranged") and hit[17] > 0, (name, hit)
+        expected = list(map(int, damage[name].split()))
+        assert hit[16:19] == expected, (name, hit, expected)
         if name != "ranged":
             assert hit[15] == attack and hit[16] > 0, (name, hit, attack)
         if name == "counter":
             assert hit[15] > hit[14], hit
-        else:
+        if name in ("stack", "ranged"):
             assert actual != head, hit
         print(f"{name}: first={head} predicted=actual={actual} strength={hit[14]}->{hit[15]}")
 

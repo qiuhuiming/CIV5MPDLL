@@ -1,10 +1,22 @@
 -- Disposable SP v11 Tiny Continents. Pass this to --setup and --check with
 -- --steps 1 --ai-logs, then check_stack_preview.py on the resulting run.
+-- For the river and flank controls, also pass --setup stack_terrain.lua
+-- BEFORE --setup stack_preview.lua. Use the default Tiny map for both cases.
+-- To test the order of a two-musket attack, use --setup stack_support.lua
+-- before this script and check the Lua assertions alone.
+if SPPreviewShots then
+    local a, b = SPPreviewShots[1], SPPreviewShots[2]
+    assert(a and b and a.kind == 1 and b.kind == 0 and a.id == b.id,
+        "the queue advanced before the first musket completed its melee")
+    print("CHECK support shot and melee resolved in order")
+    return
+end
 if SPPreviewTest then
     for _, test in ipairs(SPPreviewTest) do
         assert(test.hit == test.best, test.name .. ": did not strike the expected defender")
         print(string.format("CHECK preview %s %d %d %d %d %d %d", test.name,
             test.id, test.x, test.y, test.first, test.hit, test.strength))
+        print(string.format("CHECK damage %s %d %d %d",test.name, test.defense,test.damage, test.loss))
     end
     return
 end
@@ -54,6 +66,33 @@ local function place(player, kind, p)
     return u
 end
 
+local function flank(target)
+    local q = Map.PlotDirection(target:GetX(), target:GetY(), DirectionTypes.DIRECTION_NORTHEAST)
+    q:SetPlotType(PlotTypes.PLOT_LAND, false, false)
+    q:SetFeatureType(-1)
+    q:SetTerrainType(GameInfoTypes.TERRAIN_GRASS, false, false)
+    return q
+end
+if SPPreviewSupport then
+    local from, target = site()
+    local a = place(us, "MUSKETMAN", from):GetID()
+    local b = place(us, "MUSKETMAN", flank(target)):GetID()
+    place(them, "PIKEMAN", target)
+    SPPreviewShots = {}
+    local attack
+    GameEvents.BattleStarted.Add(function(kind, x, y)
+        attack = x == target:GetX() and y == target:GetY() and kind or nil
+    end)
+    GameEvents.BattleJoined.Add(function(owner, id, role, city)
+        if attack and owner == 1 and not city and role == GameInfoTypes.BATTLEROLE_ATTACKER then
+            assert(id == a or id == b)
+            table.insert(SPPreviewShots, {kind=attack, id=id})
+            print("CHECK musket", attack, id)
+        end
+    end)
+    return
+end
+
 SPPreviewTest = {}
 local function add(name)
     local mounted = name == "stack"
@@ -76,6 +115,12 @@ local function add(name)
     else
         place(them, "KNIGHT", target):SetDamage(80)
     end
+    if name == "river" then
+        from:SetWOfRiver(true, FlowDirectionTypes.FLOWDIRECTION_NORTH)
+        assert(from:IsRiverCrossing(DirectionTypes.DIRECTION_EAST))
+    elseif name == "flank" then
+        place(us, "PIKEMAN", flank(target)):SetMoves(0)
+    end
     local first = target:GetUnit(0)
     local best = assert(target:GetBestDefender(-1, 1, a, 1))
     local strength = ranged and 0 or a:GetMaxAttackStrength(from, target, best)
@@ -84,12 +129,25 @@ local function add(name)
     else
         assert(strength > a:GetMaxAttackStrength(nil, target, nil))
     end
-    table.insert(SPPreviewTest, { name=name, id=a:GetID(), x=target:GetX(), y=target:GetY(),
+    local defense = ranged and 0 or best:GetMaxDefenseStrength(target, a)
+    local inflicted = ranged and a:GetRangeCombatDamage(best,nil,false)
+        or a:GetCombatDamage(strength, defense, a:GetDamage(), false, false, false)
+    local lost = ranged and 0 or best:GetCombatDamage(defense, strength, best:GetDamage(), false, false, false)
+    table.insert(SPPreviewTest, { name=name, defense=defense, damage=inflicted, loss=lost,
+        id=a:GetID(), x=target:GetX(), y=target:GetY(),
         first=first:GetID(), best=best:GetID(), strength=strength })
 end
-add("stack")
-add("counter")
-add("ranged")
+if SPPreviewTerrain then
+    add("river")
+    add("counter")
+    add("flank")
+    assert(SPPreviewTest[1].strength < SPPreviewTest[2].strength)
+    assert(SPPreviewTest[2].strength < SPPreviewTest[3].strength)
+else
+    add("stack")
+    add("counter")
+    add("ranged")
+end
 local current
 GameEvents.BattleStarted.Add(function(_, x, y)
     current = nil

@@ -1435,7 +1435,7 @@ void CvUnitCombat::ResolveRangedUnitVsCombat(const CvCombatInfo& kCombatInfo, ui
 		pkAttacker->ClearMissionQueue(GetPostCombatDelay());
 
 		// Report that combat is over in case we want to queue another attack
-		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bTargetDied);
+		GET_PLAYER(pkAttacker->getOwner()).GetTacticalAI()->CombatResolved(pkAttacker, bTargetDied, false, /*bRangedResult*/ true);
 	}
 	
 	PromotionRank::OnBattleResolved(kCombatInfo, false, bTargetDied);

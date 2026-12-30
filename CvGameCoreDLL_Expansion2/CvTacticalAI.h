@@ -803,7 +803,7 @@ public:
 	void InitializeQueuedAttacks();
 	bool QueueAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bRanged, bool bCityAttack);
 	void LaunchAttack(void* pAttacker, CvTacticalTarget* pTarget, bool bFirstAttack, bool bRanged, bool bCityAttack);
-	void CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack=false);
+	void CombatResolved(void* pAttacker, bool bVictorious, bool bCityAttack=false, bool bRangedResult=false);
 	int PlotAlreadyTargeted(CvPlot* pPlot);
 	bool IsInQueuedAttack(const CvUnit* pAttacker);
 	bool IsCityInQueuedAttack(const CvCity* pAttackCity);
