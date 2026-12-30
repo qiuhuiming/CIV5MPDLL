@@ -32,6 +32,7 @@ hl play --steps 30
   `export SP64_DB_KEEP_LOCK=0` turns it off.
 - **To free the memory:** `docker stop sp64-headless`. The next command starts it again. This ends a game that waits for orders.
 - `docker rm -f sp64-headless` and `docker volume rm sp64-headless` remove the container and the Windows headers.
+- `export SP64_CONTAINER=<name>` uses another container and volume, for example so that a long build does not disturb a measurement.
 
 ## Once per Linux machine
 
@@ -153,6 +154,37 @@ hl play --steps 60 --setup sp64/headless/turns.lua      # with each build, note 
 hl compare <folder A> <folder B>
 ```
 
+## The package
+
+`package` makes the complete mod `(1) CIV5MPDLL` for the game on Windows on ARM: proxy, helper, `shell_composite.dll`, the ARM64 server and
+core, the 32-bit core, `purity.tsv`, `shell_composite.sha256` and the `.modinfo`. It needs no Windows and no files of the game. It
+runs on ARM64 only, so on a Mac with an Apple processor or on ARM64 Linux.
+
+```sh
+hl package --accept-license --settings "<package that is in use>"      # afterwards without --accept-license
+```
+
+- **It installs nothing.** The last line is the folder of the mod, below `package/MODS` in the results of the checkout. `package.json`
+  next to `MODS` has the commit, the times, the settings that were taken over and the SHA-256 of every file.
+- **`--settings`** names the folder of a package with `purity.tsv`. What its owner has changed against the source of that package stays:
+  options in `CustomModOptions.xml`, `sp64proxy.ini`, `shell_composite.ini` and `release-options.txt`. Every change is printed. Without it the
+  package has the settings of `release.ps1`, with `mode=off`.
+- **`--accept-license`** accepts the licenses of the Visual Studio Build Tools and of the Windows SDK, only for the first call. It downloads
+  Microsoft's ARM64 compiler, its libraries, `fxc.exe` and `mt.exe` into the volume of the container, with fixed checksums. They run under Wine.
+- **`civ5_mod_builder`** writes the `.modinfo`: a checkout of `vscode-civ5-mod-builder` next to the checkout of the DLL, or `--builder DIR`.
+- **Commit first.** The version strings and `purity.tsv` name the commit. With uncommitted changes the string says `Dirty`.
+- **Time** with 4 cores: 4 minutes. The first time downloads about 2 GB more.
+- A step that fails prints the end of its log. All logs are in `package/*.log`.
+
+The scripts of the Windows build do the work, `build_x86.py` and `build_linux.py --msvc` only supply what Windows has. Compared with a package
+that the Windows build made from the same commit (6e710f21): the same files and the same `.modinfo` except for the checksums of the programs. In
+the proxy, the helper, `shell_composite.dll` and the ARM64 libraries the code is equal byte by byte. In the server and the core all functions are equal, only
+addresses and the order of functions in the core differ. The rest is time stamps, PDB identifiers, the names that the compiler derives
+from paths, and the order of two sections in the proxy, because Wine's `mt.exe` appends the manifest. The 32-bit core comes from another linker, `lld-link`
+instead of `link.exe`, and is **not tested**. `compare_pe.py A B` makes such a comparison of two programs or folders.
+
+The clang of Debian takes `i686` for 32-bit programs, the one of LLVM `pentium4`. The scripts set it, otherwise the proxy and the helper become other programs.
+
 ## The files of the game
 
 The database of the plain game and its Lua files belong to the publisher of the game and are not in this repository.
@@ -206,10 +238,10 @@ an x86-64 processor was not tried.
 The ARM64 programs were compared on an Apple processor with 30 turns on the standard map and `--config release`: built in the
 container and on Windows 11, each of the two played in the container and on Windows. All games are equal line by line.
 
-On ARM64 Windows also takes `CvLocalization` from MSVC, here clang-cl compiles it.
+On ARM64 Windows also takes `CvLocalization` from MSVC. `build` compiles it with clang-cl, [`package`](#the-package) with MSVC.
 
 **Compiler.** On Windows `build.py` lets MSVC compile `CvGame.cpp`, because clang-cl with optimization leaves a trap in
-the constructor of `CvGame`. MSVC does not run on Linux, so here clang-cl compiles this one file without optimization.
+the constructor of `CvGame`. `build` does without MSVC and lets clang-cl compile this one file without optimization, `package` uses MSVC.
 The games above show no difference from it. If a game on Windows ever differs, look at this file first.
 `--config fast` is the release build without optimization over the whole program. Do not measure speed with it.
 

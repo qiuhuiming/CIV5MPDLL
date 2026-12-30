@@ -17,7 +17,7 @@ import sys
 
 from paths import SRC, TOOLS, WORK
 
-NAME = 'sp64-headless'
+NAME = os.environ.get('SP64_CONTAINER') or 'sp64-headless'  # another name is a container and a volume of its own
 HOME = Path.home().resolve()
 # Never an emulated system. On ARM64 the Wine 9.0 of Ubuntu 24.04 crashes at its start, Wine 10.0 of Debian 13 works.
 PLATFORM, SYSTEM = ('linux/arm64', 'debian:trixie') if platform.machine() == 'arm64' else ('linux/amd64', 'ubuntu:24.04')

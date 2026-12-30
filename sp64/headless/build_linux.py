@@ -46,8 +46,10 @@ def llvm_bin():
     fail('clang-cl not found. Install clang-19, clang-tools-19, lld-19 and llvm-19, or set SP64_LLVM to the bin folder of LLVM 19')
 
 
-def case_overlay(roots, target):
-    """A clang file overlay that finds the files below `roots` without regard to upper and lower case."""
+def case_overlay(roots, target, files=None, names='true'):
+    """A clang file overlay that finds the files below `roots` without regard to upper and lower case.
+
+    names: 'false' keeps in __FILE__ the name that the build gives, a relative one, as on Windows."""
     def entry(folder):
         out = []
         for p in sorted(folder.iterdir()):
@@ -56,21 +58,31 @@ def case_overlay(roots, target):
             elif p.suffix.lower() in ('.h', '.hpp', '.inl', '.inc', '.c', '.cpp', ''):
                 out.append({'type': 'file', 'name': p.name, 'external-contents': str(p)})
         return out
-    target.write_text(json.dumps({'version': 0, 'case-sensitive': 'false', 'overlay-relative': 'false', 'roots': [
-        {'type': 'directory', 'name': str(r), 'contents': entry(r)} for r in roots if r.is_dir()]}))
+    target.write_text(json.dumps({'version': 0, 'case-sensitive': 'false', 'overlay-relative': 'false', 'use-external-names': names, 'roots': [
+        {'type': 'directory', 'name': str(r), 'contents': entry(r)} for r in roots if r.is_dir()] + [
+        {'type': 'directory', 'name': str(name.parent), 'contents': [
+            {'type': 'file', 'name': name.name, 'external-contents': str(p)}]} for name, p in (files or {}).items()]}))
 
 
-def programs(out, sdk):
-    """clang-cl.exe, lld-link.exe, ... as small scripts, since the build asks for these names."""
+def programs(out, sdk, more=(), files=None, target='', trim=None):
+    """clang-cl.exe, lld-link.exe, ... as small scripts, since the build asks for these names.
+
+    target: for the 32-bit programs, because -m32 on an ARM64 system still means ARM64. more: other folders of the overlay.
+    files: files that the compiler finds in the checkout although they are elsewhere. trim: for a package, no path of this machine
+    in the texts of the program, and this folder is cut off."""
     real, folder, overlay = llvm_bin(), out / 'tools', out / 'tools' / 'case.yaml'
     folder.mkdir(parents=True, exist_ok=True)
+    windows = [sdk / 'sdk' / 'include' / d for d in ('um', 'shared')] if sdk else []
     case_overlay([REPO / d for d in ('CvWorldBuilderMap', 'CvGameCoreDLLUtil', 'CvLocalization', 'CvGameDatabase',
                                      'FirePlace', 'ThirdPartyLibs', 'CvGameCoreDLL_Expansion2')]
-                 + [SP64 / 'interfaces', sdk / 'sdk' / 'include' / 'um', sdk / 'sdk' / 'include' / 'shared'], overlay)
+                 + [SP64 / 'interfaces', *windows, *more], overlay, files, 'false' if trim else 'true')
     for name in PROGRAMS:
         if not (real / name).exists():
             continue
-        extra = f'-Xclang -ivfsoverlay -Xclang {overlay} ' if name == 'clang-cl' else ''
+        # the clang of Debian takes an older processor than the clang of LLVM for 32-bit programs, one without SSE2
+        extra = f'{target and f"--target={target} /clang:-march=pentium4 /clang:-mtune=generic "}-Xclang -ivfsoverlay -Xclang {overlay} ' if name == 'clang-cl' else ''
+        if trim and extra:
+            extra += f'/clang:-fmacro-prefix-map={trim}/= '
         script = folder / (name + '.exe')
         # clang-cl takes a source below /Users of a Mac for its option /U. /Tp and /Tc name a C++ and a C source.
         names = ('for a; do shift; case "$end$a" in --) end=--;; /U*/*.c) a="/Tc$a";; /U*/*.cc|/U*/*.cpp) a="/Tp$a";; esac; '
@@ -110,6 +122,12 @@ def adapt(b, env):
     b.read_cpp_list = lambda src: [slashes(c) for c in sources(src)]
     b.load_vcvars_env = lambda log, cache: dict(env)
     b.process_peaks = lambda process: {}
+    if 'VCToolsInstallDir' in env:  # --msvc: the build finds Microsoft's cl.exe there, as on Windows
+        b.Path = lambda *p: Path(env['SP64_RC']) if str(p[0]).endswith('rc.exe') else Path(*p)  # the version block of the core
+        # The version string goes into every save. It must not depend on the tags that a clone happens to have
+        git = b.git_out
+        b.git_out = lambda src, *a: '' if a[0] == 'describe' else git(src, *a)
+        return
 
     def compile_(env_, base, src, out, cpp, pch_mode):
         if not cpp.endswith('/CvGame.cpp'):
@@ -166,7 +184,8 @@ def build_deps(out, env, jobs):
     step(db, *common, '--sqlite-zip', REPO / 'deps' / 'sqlite-amalgamation-3071700.zip')
     loc = module('build_loc', tools / 'cvlocalization' / 'build_loc.py')  # it uses the build_db above
     loc.INCLUDE_DIRS = slashes(loc)
-    loc._msvc_compile_one = db.compile_one  # MSVC on Windows
+    if 'VCToolsInstallDir' not in env:
+        loc._msvc_compile_one = db.compile_one  # MSVC on Windows
     step(loc, *common, '--db-dir', stubs)
     (folder / 'build_all.json').write_text(json.dumps({'config': 'release', 'arch': 'arm64', 'render_events': 'absent',
         'steps': [{'step': s, 'rc': 0} for s in ('protobuf-lite', 'stubs', 'cvgamedatabase', 'cvlocalization', 'dll')]}))
@@ -179,13 +198,21 @@ def main():
     ap.add_argument('--what', choices=['core', 'server', 'all'], default='all')
     ap.add_argument('--config', choices=['fast', 'release'], default='fast')
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
+    ap.add_argument('--msvc', action='store_true', help='compile what MSVC compiles on Windows with MSVC, for a package (ARM64 only)')
     a = ap.parse_args()
     out = a.out.resolve()
     if out == REPO or REPO in out.parents:
         fail('--out must be outside the checkout')
     out.mkdir(parents=True, exist_ok=True)
-    tools = programs(out, a.sdk.resolve())
+    tools = programs(out, a.sdk.resolve(), trim=out if a.msvc else None)
     env = windows_env(a.sdk.resolve(), tools)
+    if a.msvc:
+        import msvc
+        extra = msvc.programs(tools, llvm_bin())
+        extra.update({k: ';'.join(str(u) if '/ucrt' in p else p for p in env[k].split(';'))
+                      for k, u in (('INCLUDE', msvc.UCRT / 'include'), ('LIB', msvc.UCRT / 'lib' / 'arm64'))})
+        env.update(extra)
+        os.environ.update(extra)
     os.environ.update({k: env[k] for k in ('INCLUDE', 'LIB', 'PATH', 'VP_LLVM_BIN')}, SP64_LLVM_BIN=str(tools),
                       C5_EXE_TABLES=str(REPO / 'exe-tables'))
     if ARM64:
@@ -218,6 +245,8 @@ def main():
                     s.fail('the renderer library, see above')
             return build / 'c5render.lib'
         s.build_c5render = render
+        if a.msvc:  # the version block of server.exe. The script knows only the folder of a Windows SDK
+            s.Path = lambda *p: Path(env['SP64_RC']) if str(p[0]).startswith('C:') else Path(*p)
         sys.argv = ['build_server.py', '--src', str(SP64 / 'interfaces'), '--out', str(out / 'server'), '--deps', str(deps),
                     '--config', 'release', '--unlocked', '--offline', '--no-proxy', '--jobs', str(a.jobs),
                     '--zlib-tarball', str(REPO / 'deps' / 'zlib-1.2.3.tar.gz')]
