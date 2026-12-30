@@ -5413,7 +5413,9 @@ int CvCityBuildings::GetNumRealBuilding(BuildingTypes eIndex) const
 /// Accessor: Set number of these buildings that have been constructed in the city
 void CvCityBuildings::SetNumRealBuilding(BuildingTypes eIndex, int iNewValue)
 {
-	SetNumRealBuildingTimed(eIndex, iNewValue, true, m_pCity->getOwner(), GC.getGame().getGameTurnYear());
+	// The year costs two database queries. SetNumRealBuildingTimed does nothing if the number stays the same.
+	if (iNewValue != GetNumRealBuilding(eIndex))
+		SetNumRealBuildingTimed(eIndex, iNewValue, true, m_pCity->getOwner(), GC.getGame().getGameTurnYear());
 
 }
 
