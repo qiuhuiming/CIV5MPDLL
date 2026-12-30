@@ -14,6 +14,7 @@
 #include "CvMilitaryAI.h"
 #include "CvNationalMilitaryDispatcher.h"
 #include "SPMilitaryPlan.h"
+#include "SPRecruitment.h"
 #include "SPFrontline.h"
 #include "CvTacticalAI.h"
 #include "CvGrandStrategyAI.h"
@@ -906,7 +907,7 @@ int CvMilitaryAI::GetSPLossAge(int plotIndex) const
 void CvMilitaryAI::RecordSPRecruit(CvUnit& unit, bool paid)
 {
 	if(!SP_SMART_WAR_AI_ON || !m_pPlayer->isMajorCiv() || m_pPlayer->isHuman() ||
-		unit.IsCheat() || unit.isDelayedDeath())
+		unit.getOwner() != m_pPlayer->GetID() || unit.IsCheat() || unit.isDelayedDeath() || unit.IsDead())
 		return;
 	const CvUnitEntry& info = unit.getUnitInfo();
 	if(info.GetCombat() > 0 || info.GetRangedCombat() > 0)
@@ -1177,7 +1178,7 @@ int CvMilitaryAI::GetSPBuildPercent(UnitTypes type, bool threatened, const CvCit
 	if(!info || (info->GetCombat() <= 0 && info->GetRangedCombat() <= 0) ||
 		info->GetDefaultUnitAIType() == UNITAI_EXPLORE || info->GetDefaultUnitAIType() == UNITAI_MISSILE_AIR)
 		return 100;
-	if(m_pPlayer->getNumUnits() >= min(1000, 25 * m_pPlayer->getNumCities()))
+	if(m_pPlayer->getNumUnits() >= SPRecruitment::ArmyLimit(m_pPlayer->getNumCities()))
 		return 0;
 	typedef SPReplacementBudget Budget;
 	const Budget::WarDemand war = GetSPWarDemand();
@@ -1212,7 +1213,7 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 	const Budget::Role role = m_spBudget.Priority(war, now);
 	const int gold = m_pPlayer->GetTreasury()->GetGold();
 	const bool allowed = m_spBudget.CanRush(war, now) &&
-		m_pPlayer->getNumUnits() < min(1000, 25 * m_pPlayer->getNumCities()) &&
+		m_pPlayer->getNumUnits() < SPRecruitment::ArmyLimit(m_pPlayer->getNumCities()) &&
 		(!plan.limitedTroops || plan.freeTroops > 1) && plan.manpower > 1 && gold > 0;
 
 	int cityID = -1;
@@ -1233,15 +1234,10 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 				(city->IsPuppet() && !m_pPlayer->GetPlayerTraits()->IsNoAnnexing()))
 				continue;
 			const int quality = city->getFreeExperience() + city->getDomainFreeExperience(DOMAIN_LAND);
-			if(quality > best)
-			{
-				base = city;
-				best = quality;
-			}
-		}
-		if(base)
-		{
-			cityID = base->GetID();
+			if(quality <= best)
+				continue;
+			// A higher-XP city may have no legal recruit (for example,
+			// a coastal class cap). Rank only bases that can deliver.
 			int weight = 0;
 			for(int i = 0; i < GC.getNumUnitInfos(); ++i)
 			{
@@ -1256,20 +1252,23 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 					continue;
 				if(SPBuildRole(*info) != role)
 					continue;
-				const int score = base->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type);
-				if(score <= weight || !base->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD))
+				const int score = city->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type);
+				if(score <= weight || !city->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD))
 					continue;
-				const int cost = base->GetPurchaseCost(type);
+				const int cost = city->GetPurchaseCost(type);
 				if(!Budget::Affordable(gold, plan.income, cost))
 					continue;
+				best = quality;
+				base = city;
+				cityID = city->GetID();
 				weight = score;
 				choice = type;
 				price = cost;
 			}
-			if(choice != NO_UNIT && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(
-				PURCHASE_TYPE_UNIT, price, GC.getAI_GOLD_PRIORITY_UNIT()))
-				base->Purchase(choice, NO_BUILDING, NO_PROJECT, YIELD_GOLD);
 		}
+		if(base && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(
+			PURCHASE_TYPE_UNIT, price, GC.getAI_GOLD_PRIORITY_UNIT()))
+			base->Purchase(choice, NO_BUILDING, NO_PROJECT, YIELD_GOLD);
 	}
 	if(GC.getLogging() && GC.getAILogging())
 	{
@@ -1733,6 +1732,10 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 					if (iResult != FFreeList::INVALID_INDEX)
 					{
 						CvUnit* pUnit = m_pPlayer->getUnit(iResult);
+						if(!pUnit || pUnit->isDelayedDeath() || pUnit->IsDead())
+							return NULL;
+						// Direct military purchases do not fire CityTrained.
+						RecordSPRecruit(*pUnit, true);
 						m_pPlayer->GetTreasury()->LogExpenditure((CvString)pUnit->getUnitInfo().GetText(), iGoldCost, 7);
 						m_pPlayer->GetTreasury()->ChangeGold(-iGoldCost);
 
@@ -1767,13 +1770,13 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 
 			if(pCity->getOwner() == m_pPlayer->GetID())		// Player must own the city or this will create a unit for another player
 			{
-				m_pPlayer->ChangeFaith(-iFaithCost);
-
-				// This is an EXTRA build for the operation beyond any that are already assigned to this city, so pass in the right flag to CreateUnit()
+				// As with gold, charge and credit only an actual delivery.
 				int iResult = pCity->CreateUnit(eType, false, true, NO_UNITAI, false /*bUseToSatisfyOperation*/);
-
-				CvAssertMsg(iResult != FFreeList::INVALID_INDEX, "Unable to create unit");
-				CvUnit* pUnit = m_pPlayer->getUnit(iResult);
+				CvUnit* pUnit = iResult != FFreeList::INVALID_INDEX ? m_pPlayer->getUnit(iResult) : NULL;
+				if(!pUnit || pUnit->isDelayedDeath() || pUnit->IsDead())
+					return NULL;
+				m_pPlayer->ChangeFaith(-iFaithCost);
+				RecordSPRecruit(*pUnit, true);
 #if defined(MOD_BUGFIX_MOVE_AFTER_PURCHASE)
 				if (!pUnit->getUnitInfo().CanMoveAfterPurchase())
 				{

@@ -32,6 +32,7 @@
 #include "CvCitySpecializationAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
+#include "SPRecruitment.h"
 #include "CvNotifications.h"
 #include "CvUnitCombat.h"
 #include "CvTypes.h"
@@ -3430,6 +3431,89 @@ static int DeporteePopulation(const CvCity& city, UnitTypes unit)
 		GET_PLAYER(city.getOwner()).getPolicyModifiers(POLICYMOD_SETTLER_POPULATION_CONSUME);
 }
 
+// A fresh city choice replaces the current order. A purchase can hurry the
+// same unit. Appending must reserve another slot. Already queued orders are
+// checked against deployed units on completion, so two existing queues cannot
+// block each other after the empire shrinks.
+enum SPRecruitRequest { SP_CHOICE, SP_BUY, SP_APPEND, SP_DELIVERY };
+
+static bool SPStartsWith(const CvUnitEntry& info, const char* promotion)
+{
+	const int id = GC.getInfoTypeForString(promotion, true);
+	return id >= 0 && info.GetFreePromotions(id);
+}
+
+static bool SPCanRecruit(const CvCity& city, UnitTypes type, SPRecruitRequest request)
+{
+	if(!SP_SMART_WAR_AI_ON)
+		return true;
+	const CvPlayer& player = GET_PLAYER(city.getOwner());
+	if(!player.isMajorCiv() || player.isHuman())
+		return true;
+
+	const CvUnitEntry* info = GC.getUnitInfo(type);
+	// Match the military build cap for aircraft too. Missiles and civilians
+	// do not need a slot, but like all existing units count towards the limit.
+	if(!info || (info->GetCombat() <= 0 &&
+		(info->GetRangedCombat() <= 0 || info->GetDefaultUnitAIType() == UNITAI_MISSILE_AIR)))
+		return true;
+
+	const int cities = player.getNumCities();
+	const int limit = SPRecruitment::ArmyLimit(cities);
+	int total = player.getNumUnits();
+	if(total >= limit)
+		return false;
+	const UnitClassTypes cls = (UnitClassTypes)info->GetUnitClassType();
+	int committed = player.getUnitClassCount(cls);
+	if(request != SP_DELIVERY)
+	{
+		committed += player.getUnitClassMaking(cls);
+		const UnitTypes current = city.getProductionUnit();
+		const bool replacing = current != NO_UNIT &&
+			(request == SP_CHOICE || (request == SP_BUY && current == type));
+		if(replacing && GC.getUnitInfo(current)->GetUnitClassType() == cls)
+			--committed;
+
+		// Include other cities' orders in the empire cap. Labor power consumes
+		// production but never adds a unit to the roster.
+		int loop;
+		for(const CvCity* other = player.firstCity(&loop); other; other = player.nextCity(&loop))
+		{
+			for(const OrderData* order = other->headOrderQueueNode(); order; order = other->nextOrderQueueNode(order))
+			{
+				if(order->eOrderType != ORDER_TRAIN || (replacing && other == &city && order == city.headOrderQueueNode()))
+					continue;
+				if(!CvLaborPower::IsWorker((UnitTypes)order->iData1) && ++total >= limit)
+					return false;
+			}
+		}
+	}
+
+	const bool militia = SPStartsWith(*info, "PROMOTION_MILITIA_COMBAT");
+	const bool fire = SPStartsWith(*info, "PROMOTION_ARCHERY_COMBAT") || SPStartsWith(*info, "PROMOTION_CITY_SIEGE");
+	bool coastal = false;
+	// The old Lua branch tests IsCombatUnit (positive base melee strength)
+	// and the working city of the spawn plot, including naval forts.
+	if(info->GetCombat() > 0 && committed >= SPRecruitment::CoastalLimit(cities) &&
+		GC.getGame().getHandicapType() >= 4)
+	{
+		const int ocean = GC.getMIN_WATER_SIZE_FOR_OCEAN();
+		const CvPlot* spawn = city.GetUnitProductionPlot(type);
+		const CvCity* base = spawn ? spawn->getWorkingCity() : NULL;
+		if(base && base->isCoastal(ocean))
+		{
+			int coastalCities = 0;
+			int loop;
+			for(const CvCity* other = player.firstCity(&loop); other; other = player.nextCity(&loop))
+				if(other->isCoastal(ocean))
+					++coastalCities;
+			coastal = SPRecruitment::CoastalMajority(cities, coastalCities);
+		}
+	}
+	const bool humanWar = (militia || coastal) && GET_TEAM(player.getTeam()).isAtWarWithHumans();
+	return SPRecruitment::CanAddClass(cities, committed, militia, fire, coastal, humanWar);
+}
+
 //	--------------------------------------------------------------------------------
 bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bIgnoreCost, bool bWillPurchase, CvString* toolTipSink) const
 {
@@ -3462,6 +3546,9 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 
 	if(!bTestVisible)
 	{
+		if(!SPCanRecruit(*this, eUnit, bContinue ? SP_DELIVERY : bWillPurchase ? SP_BUY : SP_CHOICE))
+			return false;
+
 		CvUnitEntry& thisUnitInfo = *pkUnitEntry;
 		// Settlers may not be trained in Cities that are too small
 		if(thisUnitInfo.IsFound() || thisUnitInfo.IsFoundAbroad())
@@ -19628,7 +19715,8 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 	switch(eOrder)
 	{
 	case ORDER_TRAIN:
-		if(canTrain((UnitTypes)iData1))
+		if(canTrain((UnitTypes)iData1) &&
+			(!headOrderQueueNode() || SPCanRecruit(*this, (UnitTypes)iData1, SP_APPEND)))
 		{
 			CvUnitEntry* pkUnitInfo = GC.getUnitInfo((UnitTypes)iData1);
 			if(pkUnitInfo)
@@ -19742,6 +19830,44 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 
 
 //	--------------------------------------------------------------------------------
+// CityTrained handlers may remove the unit immediately. Only a surviving
+// delivery pays down the replacement gap. Never retain a unit pointer across
+// the callbacks, including the faith purchase's religion setup below.
+static CvUnit* FinishCityTraining(CvPlayer& owner, int cityID, int unitID, YieldTypes payment)
+{
+	const bool gold = payment == YIELD_GOLD;
+	const bool faith = payment == YIELD_FAITH;
+#if defined(MOD_EVENTS_CITY)
+	if(MOD_EVENTS_CITY)
+	{
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, owner.GetID(), cityID, unitID, gold, faith);
+	}
+	else
+#endif
+	{
+		ICvEngineScriptSystem1* script = gDLL->GetScriptSystem();
+		if(script)
+		{
+			CvLuaArgsHandle args;
+			args->Push(owner.GetID());
+			args->Push(cityID);
+			args->Push(unitID);
+			args->Push(gold);
+			args->Push(faith);
+			bool result;
+			LuaSupport::CallHook(script, "CityTrained", args.get(), result);
+		}
+	}
+
+	BuildingCityAura::OnCityCompletion(owner, cityID);
+	CvUnit* unit = owner.getUnit(unitID);
+	if(!unit || unit->getOwner() != owner.GetID() || unit->isDelayedDeath() || unit->IsDead())
+		return NULL;
+	if(SP_SMART_WAR_AI_ON)
+		owner.GetMilitaryAI()->RecordSPRecruit(*unit, payment != NO_YIELD);
+	return unit;
+}
+
 void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 {
 	VALIDATE_OBJECT
@@ -19787,6 +19913,12 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 	{
 		return;
 	}
+
+	// A lost city or a purchase can have filled the last slot since the
+	// order was placed. Cancel like CleanUpQueue, retaining its production.
+	if(bFinish && pOrderNode->eOrderType == ORDER_TRAIN &&
+		!SPCanRecruit(*this, (UnitTypes)pOrderNode->iData1, SP_DELIVERY))
+		bFinish = false;
 
 	if(bFinish)
 	{
@@ -19837,31 +19969,10 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 			
 			if(iResult != FFreeList::INVALID_INDEX)
 			{
-				if(!bLaborPower)
-				{
-#if defined(MOD_EVENTS_CITY)
-				if (MOD_EVENTS_CITY) {
-					GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), iResult, false, false);
-				} else {
-#endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem) 
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(GET_PLAYER(getOwner()).getUnit(iResult)->GetID()); // This is probably just iResult
-					args->Push(false); // bGold
-					args->Push(false); // bFaith/bCulture
-
-					bool bResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
-				}
-#if defined(MOD_EVENTS_CITY)
-				}
-#endif
-				}
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+				if(bLaborPower)
+					BuildingCityAura::OnCityCompletion(kOwner, GetID());
+				else
+					FinishCityTraining(kOwner, GetID(), iResult, NO_YIELD);
 
 				iProductionNeeded = bLaborPower && !bTrained ? 0 : getProductionNeeded(eTrainUnit) * 100;
 
@@ -20458,6 +20569,8 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 {
 	VALIDATE_OBJECT
 	CvPlayer& thisPlayer = GET_PLAYER(getOwner());
+	if(!SPCanRecruit(*this, eUnitType, SP_DELIVERY))
+		return FFreeList::INVALID_INDEX;
 	// Recheck after population loss or a policy change while queued.
 	const bool bDeportee = !bIsFaith && !bIsGold && IsForeignDeportee(*this, eUnitType);
 	if (bDeportee && getPopulation() <= DeporteePopulation(*this, eUnitType))
@@ -20668,8 +20781,6 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 		}
 		
 	}
-	if(SP_SMART_WAR_AI_ON)
-		thisPlayer.GetMilitaryAI()->RecordSPRecruit(*pUnit, bIsGold || bIsFaith);
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 	// Chronicle: count units actually trained in a province (purchases excluded).
@@ -21113,7 +21224,7 @@ bool CvCity::IsCanPurchase(bool bTestPurchaseCost, bool bTestTrainable, UnitType
 		if(eUnitType >= 0)
 		{
 			// if we can't add this unit to this tile, then don't!
-			if(!CanPlaceUnitHere(eUnitType))
+			if(!CanPlaceUnitHere(eUnitType) || !SPCanRecruit(*this, eUnitType, SP_BUY))
 				return false;
 		}
 	}
@@ -21574,28 +21685,7 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 					pUnit->setMoves(0);
 				}
 
-#if defined(MOD_EVENTS_CITY)
-				if (MOD_EVENTS_CITY) {
-					GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), true, false);
-				} else {
-#endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem) 
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(pUnit->GetID());
-					args->Push(true); // bGold
-					args->Push(false); // bFaith/bCulture
-
-					bool bScriptResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bScriptResult);
-				}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+				FinishCityTraining(kPlayer, GetID(), iResult, YIELD_GOLD);
 			}
 		}
 		else if(eBuildingType >= 0)
@@ -21698,28 +21788,9 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 			}
 #endif
 
-#if defined(MOD_EVENTS_CITY)
-			if (MOD_EVENTS_CITY) {
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), false, true);
-			} else {
-#endif
-			ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-			if (pkScriptSystem) 
-			{
-				CvLuaArgsHandle args;
-				args->Push(getOwner());
-				args->Push(GetID());
-				args->Push(pUnit->GetID());
-				args->Push(false); // bGold
-				args->Push(true); // bFaith/bCulture
-
-				bool bResult;
-				LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
-			}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-				BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+			pUnit = FinishCityTraining(kPlayer, GetID(), iResult, YIELD_FAITH);
+			if(!pUnit)
+				return;
 
 			// Prophets are always of the religion the player founded
 			ReligionTypes eReligion;
@@ -21900,29 +21971,7 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 			}
 #endif
 
-#if defined(MOD_EVENTS_CITY)
-			if (MOD_EVENTS_CITY) {
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), false, false);
-			}
-			else {
-#endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem)
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(pUnit->GetID());
-					args->Push(false); // bGold
-					args->Push(false); // bFaith/bCulture
-
-					bool bResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
-				}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+			FinishCityTraining(kPlayer, GetID(), iResult, YIELD_CULTURE);
 
 			kPlayer.changeJONSCulture(-iCultureCost);
 		}
@@ -22201,7 +22250,8 @@ bool CvCity::doCheckProduction()
 			if(getFirstUnitOrder((UnitTypes)iI) != -1)
 			{
 				// If we can still actually train this Unit type then don't auto-upgrade it yet
-				if(canTrain((UnitTypes)iI, true))
+				// A temporary recruitment cap does not obsolete the unit.
+				if(canTrain((UnitTypes)iI, true) || !SPCanRecruit(*this, (UnitTypes)iI, SP_DELIVERY))
 				{
 					continue;
 				}

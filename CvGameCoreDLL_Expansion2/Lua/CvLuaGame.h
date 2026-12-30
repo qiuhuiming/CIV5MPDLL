@@ -221,6 +221,7 @@ protected:
 	// End DEPRECATED
 
 	static int lGetHandicapType(lua_State* L);
+	static int lIsSPRecruitmentPreflight(lua_State* L);
 	static int lGetCalendar(lua_State* L);
 	static int lGetStartEra(lua_State* L);
 	static int lGetGameSpeedType(lua_State* L);

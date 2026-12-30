@@ -348,6 +348,7 @@ void CvLuaGame::RegisterMembers(lua_State* L)
 	Method(ChangeNumVotesForTeam);
 
 	Method(GetHandicapType);
+	Method(IsSPRecruitmentPreflight);
 	Method(GetCalendar);
 	Method(GetStartEra);
 	Method(GetGameSpeedType);
@@ -1793,6 +1794,13 @@ int CvLuaGame::lSetNumVotesForTeam(lua_State* L)
 int CvLuaGame::lChangeNumVotesForTeam(lua_State* L)
 {
 	return BasicLuaMethod(L, &CvGame::ChangeNumVotesForTeam);
+}
+//------------------------------------------------------------------------------
+// Allows SP Lua to keep its legacy post-training limits with older DLLs.
+int CvLuaGame::lIsSPRecruitmentPreflight(lua_State* L)
+{
+	lua_pushboolean(L, SP_SMART_WAR_AI_ON);
+	return 1;
 }
 //------------------------------------------------------------------------------
 //HandicapTypes getHandicapType();
