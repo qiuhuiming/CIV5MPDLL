@@ -3017,6 +3017,14 @@ void CvUnit::doTurn()
 	VALIDATE_OBJECT
 	CvAssertMsg(!IsDead(), "isDead did not return false as expected");
 
+	// SP mod: repair land units standing on water without the embarked state (e.g. legacy saves).
+	if (!isCargo() && getDomainType() == DOMAIN_LAND && !isEmbarked() && plot() != NULL
+		&& plot()->isWater() && !plot()->IsAllowsWalkWater()
+		&& !IsHoveringUnit() && !canMoveAllTerrain() && CanEverEmbark())
+	{
+		embark(plot());
+	}
+
 	if(m_iFlags & UNITFLAG_FIRST_ATTACK_SPENT)
 		m_iFlags = m_iFlags & ~UNITFLAG_FIRST_ATTACK_SPENT;
 
@@ -4770,6 +4778,15 @@ void CvUnit::move(CvPlot& targetPlot, bool bShow)
 		}
 	}
 
+	// SP mod: carried land units leaving a water transport for another water plot were not
+	// marked as embarked by the generic embark logic above (the old plot is already water).
+	if (!isEmbarked() && getDomainType() == DOMAIN_LAND && pOldPlot != NULL
+		&& targetPlot.isWater() && !targetPlot.IsAllowsWalkWater()
+		&& !IsHoveringUnit() && !canMoveAllTerrain() && CanEverEmbark())
+	{
+		embark(pOldPlot);
+	}
+
 #if defined(MOD_EVENTS_UNIT_MOVE)
 	if (MOD_EVENTS_UNIT_MOVE) {
 		GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitMoveInto, getOwner(), GetID(), iMoveCost, pOldPlot->getX(), pOldPlot->getY(), targetPlot.getX(), targetPlot.getY());
@@ -5623,7 +5640,9 @@ bool CvUnit::shouldLoadOnMove(const CvPlot* pPlot) const
 	switch(getDomainType())
 	{
 	case DOMAIN_LAND:
-		if(pPlot->isWater())
+		// Units that can embark by themselves should not be auto-loaded into a transport
+		// just by moving onto its tile (loading is done via the explicit load action).
+		if(pPlot->isWater() && !isEmbarked() && !IsHasEmbarkAbility())
 		{
 			return true;
 		}
