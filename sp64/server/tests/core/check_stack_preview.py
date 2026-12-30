@@ -12,6 +12,18 @@ def check(run):
     checks = re.findall(r"CHECK preview (\w+)((?: \d+){6})", log)
     damage = dict(re.findall(r"CHECK damage (\w+)((?: \d+){3})", log))
     assert sorted(name for name, _ in checks) in (["counter", "ranged", "stack"], ["counter", "flank", "river"]), checks
+    if "CHECK smart war off" in log:
+        preview = files.get("spunitpreview.csv")
+        assert not preview or not preview.read_bytes().strip(), "Smart War issued a preview while disabled"
+        tactics = files["playertacticalailog.csv"].read_text(errors="replace")
+        for name, data in checks:
+            if name in ("stack", "ranged"):
+                _, x, y, head, actual, _ = map(int, data.split())
+                assert head != actual
+                assert re.search(rf"Looking at killing [^,]*LONGSWORDSMAN, X: {x}, Y: {y},", tactics), name
+        print("Smart War off: no dispatch previews and legacy target selection preserved")
+        return
+    assert "CHECK smart war on" in log
     with files["spunitpreview.csv"].open() as stream:
         rows = [list(map(int, row)) for row in csv.reader(stream) if row]
     for name, data in checks:

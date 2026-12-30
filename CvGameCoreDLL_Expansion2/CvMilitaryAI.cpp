@@ -1296,7 +1296,8 @@ void CvMilitaryAI::DoTurn()
 
 	SPMilitaryPlan plan = {};
 	plan.rawTarget = m_iRecommendedMilitarySize;
-	if(SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman())
+	const bool bSmartWar = SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman();
+	if(bSmartWar)
 	{
 		PlanSPLandForces(*m_pPlayer, plan);
 		m_iSPVisibleArmor = CountSPVisibleArmor(*m_pPlayer);
@@ -1311,7 +1312,7 @@ void CvMilitaryAI::DoTurn()
 		UpdateOperations(iNavySize);
 		MakeEmergencyPurchases();
 		MakeOffensivePurchases();
-		if(plan.fronts > 0)
+		if(bSmartWar && plan.fronts > 0)
 			RebuildSPArmy(plan);
 		RequestImprovements();
 		DisbandObsoleteUnits();
@@ -1703,6 +1704,7 @@ CvAIOperation* CvMilitaryAI::GetPureNavalAttackOperation(PlayerTypes eEnemy)
 /// Spend money to quickly add a unit to a city
 CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 {
+	const bool bSmartWar = SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman();
 	bool bIsVenice = m_pPlayer->GetPlayerTraits()->IsNoAnnexing();
 
 	// No units in puppet cities except for Venice!
@@ -1732,10 +1734,15 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 					if (iResult != FFreeList::INVALID_INDEX)
 					{
 						CvUnit* pUnit = m_pPlayer->getUnit(iResult);
-						if(!pUnit || pUnit->isDelayedDeath() || pUnit->IsDead())
+						if(!pUnit)
 							return NULL;
-						// Direct military purchases do not fire CityTrained.
-						RecordSPRecruit(*pUnit, true);
+						if(bSmartWar)
+						{
+							if(pUnit->isDelayedDeath() || pUnit->IsDead())
+								return NULL;
+							// Direct military purchases do not fire CityTrained.
+							RecordSPRecruit(*pUnit, true);
+						}
 						m_pPlayer->GetTreasury()->LogExpenditure((CvString)pUnit->getUnitInfo().GetText(), iGoldCost, 7);
 						m_pPlayer->GetTreasury()->ChangeGold(-iGoldCost);
 
@@ -1770,13 +1777,22 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 
 			if(pCity->getOwner() == m_pPlayer->GetID())		// Player must own the city or this will create a unit for another player
 			{
-				// As with gold, charge and credit only an actual delivery.
+				// Legacy emergency purchases spend faith before creation.
+				if(!bSmartWar)
+					m_pPlayer->ChangeFaith(-iFaithCost);
+
 				int iResult = pCity->CreateUnit(eType, false, true, NO_UNITAI, false /*bUseToSatisfyOperation*/);
+				CvAssertMsg(bSmartWar || iResult != FFreeList::INVALID_INDEX, "Unable to create unit");
 				CvUnit* pUnit = iResult != FFreeList::INVALID_INDEX ? m_pPlayer->getUnit(iResult) : NULL;
-				if(!pUnit || pUnit->isDelayedDeath() || pUnit->IsDead())
+				if(!pUnit)
 					return NULL;
-				m_pPlayer->ChangeFaith(-iFaithCost);
-				RecordSPRecruit(*pUnit, true);
+				if(bSmartWar)
+				{
+					if(pUnit->isDelayedDeath() || pUnit->IsDead())
+						return NULL;
+					m_pPlayer->ChangeFaith(-iFaithCost);
+					RecordSPRecruit(*pUnit, true);
+				}
 #if defined(MOD_BUGFIX_MOVE_AFTER_PURCHASE)
 				if (!pUnit->getUnitInfo().CanMoveAfterPurchase())
 				{

@@ -19716,7 +19716,7 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 	{
 	case ORDER_TRAIN:
 		if(canTrain((UnitTypes)iData1) &&
-			(!headOrderQueueNode() || SPCanRecruit(*this, (UnitTypes)iData1, SP_APPEND)))
+			(!SP_SMART_WAR_AI_ON || !headOrderQueueNode() || SPCanRecruit(*this, (UnitTypes)iData1, SP_APPEND)))
 		{
 			CvUnitEntry* pkUnitInfo = GC.getUnitInfo((UnitTypes)iData1);
 			if(pkUnitInfo)
@@ -19830,9 +19830,14 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 
 
 //	--------------------------------------------------------------------------------
-// CityTrained handlers may remove the unit immediately. Only a surviving
-// delivery pays down the replacement gap. Never retain a unit pointer across
-// the callbacks, including the faith purchase's religion setup below.
+static bool SPTracksRecruits(const CvPlayer& owner)
+{
+	return SP_SMART_WAR_AI_ON && owner.isMajorCiv() && !owner.isHuman();
+}
+
+// Preserve CityTrained and city auras for every player. Only Smart War
+// validates deliveries for replacement credit. Faith also needs a fresh
+// pointer for religion setup because a hook can delete the unit.
 static CvUnit* FinishCityTraining(CvPlayer& owner, int cityID, int unitID, YieldTypes payment)
 {
 	const bool gold = payment == YIELD_GOLD;
@@ -19860,11 +19865,13 @@ static CvUnit* FinishCityTraining(CvPlayer& owner, int cityID, int unitID, Yield
 	}
 
 	BuildingCityAura::OnCityCompletion(owner, cityID);
+	if(!SPTracksRecruits(owner))
+		return faith ? owner.getUnit(unitID) : NULL;
+
 	CvUnit* unit = owner.getUnit(unitID);
 	if(!unit || unit->getOwner() != owner.GetID() || unit->isDelayedDeath() || unit->IsDead())
 		return NULL;
-	if(SP_SMART_WAR_AI_ON)
-		owner.GetMilitaryAI()->RecordSPRecruit(*unit, payment != NO_YIELD);
+	owner.GetMilitaryAI()->RecordSPRecruit(*unit, payment != NO_YIELD);
 	return unit;
 }
 
@@ -21790,7 +21797,12 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 
 			pUnit = FinishCityTraining(kPlayer, GetID(), iResult, YIELD_FAITH);
 			if(!pUnit)
+			{
+				// Legacy purchases still cost faith if CityTrained culled the unit.
+				if(!SPTracksRecruits(kPlayer))
+					kPlayer.ChangeFaith(-iFaithCost);
 				return;
+			}
 
 			// Prophets are always of the religion the player founded
 			ReligionTypes eReligion;

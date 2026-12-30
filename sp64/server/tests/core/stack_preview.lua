@@ -2,6 +2,8 @@
 -- --steps 1 --ai-logs, then check_stack_preview.py on the resulting run.
 -- For the river and flank controls, also pass --setup stack_terrain.lua
 -- BEFORE --setup stack_preview.lua. Use the default Tiny map for both cases.
+-- Repeat the default fixture with SP_SMART_WAR_AI, SP_SMART_AI or AI_SMART_V3
+-- set to zero in a test database. The same fights must use legacy targeting.
 -- To test the order of a two-musket attack, use --setup stack_support.lua
 -- before this script and check the Lua assertions alone.
 if SPPreviewShots then
@@ -23,7 +25,13 @@ end
 
 local us, them = Players[1], Players[2]
 assert(Game.GetGameTurn() == 0 and not us:IsHuman() and us:IsAlive() and them:IsAlive())
-assert(GameDefines.SP_SMART_WAR_AI == 1 and GameDefines.PLOT_UNIT_LIMIT >= 2)
+assert(GameDefines.PLOT_UNIT_LIMIT >= 2)
+local smart = GameDefines.SP_SMART_WAR_AI > 0 and Game.GetCustomModOption("SP_SMART_AI") == 1
+    and Game.GetCustomModOption("AI_SMART_V3") == 1
+if Game.IsSPRecruitmentPreflight then
+    assert(Game.IsSPRecruitmentPreflight() == smart, "recruitment and combat switches differ")
+end
+print("CHECK smart war " .. (smart and "on" or "off"))
 local team = Teams[us:GetTeam()]
 team:Meet(them:GetTeam(), true)
 if not team:IsAtWar(them:GetTeam()) then team:DeclareWar(them:GetTeam()) end
