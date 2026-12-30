@@ -843,6 +843,7 @@ public:
 	int getAttackModifier() const;
 	void changeAttackModifier(int iValue);
 	int getDefenseModifier() const;
+	int GetOwnDefenseModifier() const;
 	void changeDefenseModifier(int iValue);
 	int getGroundAttackDamage() const;
 	void changeGroundAttackDamage(int iValue);
@@ -1723,6 +1724,7 @@ public:
 	bool canEverRangeStrikeAt(int iX, int iY) const;
 #endif
 	bool canRangeStrikeAt(int iX, int iY, bool bNeedWar = true, bool bNoncombatAllowed = true) const;
+	CvUnit* airStrikeTarget(CvPlot& pPlot, bool bNoncombatAllowed) const;
 
 	bool IsAirSweepCapable() const;
 	int GetAirSweepCapableCount() const;
@@ -2950,9 +2952,6 @@ protected:
 #if defined(MOD_BALANCE_CORE)
 	void DoPlagueTransfer(CvUnit& defender);
 #endif
-
-	CvUnit* airStrikeTarget(CvPlot& pPlot, bool bNoncombatAllowed) const;
-
 
  #ifdef MOD_GLOBAL_WAR_CASUALTIES
 	int m_iWarCasualtiesModifier = 0;

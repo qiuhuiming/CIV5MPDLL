@@ -1,0 +1,32 @@
+"""Compare the tactical dispatch log with actual BattleJoined events from stack_preview.lua."""
+import csv
+from pathlib import Path
+import re
+import sys
+
+
+def check(run):
+    logs = run / "Logs" if (run / "Logs").is_dir() else run / "run" / "Logs"
+    files = {path.name.lower(): path for path in logs.iterdir()}
+    checks = re.findall(r"CHECK preview (\w+)((?: \d+){6})", files["lua.log"].read_text(errors="replace"))
+    assert sorted(name for name, _ in checks) == ["counter", "ranged", "stack"], checks
+    with files["spunitpreview.csv"].open() as stream:
+        rows = [list(map(int, row)) for row in csv.reader(stream) if row]
+    for name, data in checks:
+        actor, x, y, head, actual, attack = map(int, data.split())
+        hits = [r for r in rows if r[:5] == [0, 1, actor, x, y] and r[9] == 0]
+        assert len(hits) == 1, (name, hits)
+        hit = hits[0]
+        assert hit[5:9] == [2, head, 2, actual], (name, hit)
+        assert hit[10] == int(name == "ranged") and hit[17] > 0, (name, hit)
+        if name != "ranged":
+            assert hit[15] == attack and hit[16] > 0, (name, hit, attack)
+        if name == "counter":
+            assert hit[15] > hit[14], hit
+        else:
+            assert actual != head, hit
+        print(f"{name}: first={head} predicted=actual={actual} strength={hit[14]}->{hit[15]}")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))

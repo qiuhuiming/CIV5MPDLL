@@ -20871,7 +20871,13 @@ void CvUnit::changeAttackModifier(int iValue)
 int CvUnit::getDefenseModifier() const
 {
 	VALIDATE_OBJECT
-	return m_iDefenseModifier + GetPerKillDefenseBonusPercent() + GetGiveDefenseModToUnit();
+	return GetOwnDefenseModifier() + GetGiveDefenseModToUnit();
+}
+
+// Field-army previews may use a visible unit's own modifiers without scanning for hidden aura sources.
+int CvUnit::GetOwnDefenseModifier() const
+{
+	return m_iDefenseModifier + GetPerKillDefenseBonusPercent();
 }
 
 //	--------------------------------------------------------------------------------
