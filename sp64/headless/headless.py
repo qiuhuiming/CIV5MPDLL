@@ -3,6 +3,7 @@
 
     headless.py prepare --accept-license       once: check the programs, download the Windows headers, set up Wine
     headless.py build [--what core|server|all]  server.exe and the game core of the checkout
+    headless.py package [--settings DIR]        the complete mod for the game on Windows on ARM (README.md: The package)
     headless.py database [--mod DIR ...]        the game database from the SQL and XML of the checkout and more mods
     headless.py play --steps N [...]            play and check a game, prints one line of JSON, exit code 0 if it passed
  and with --player external:
@@ -106,7 +107,8 @@ def download_headers():
     (SDK / 'complete').write_text('xwin 0.10.0\n')
 
 
-def prepare(a):
+def programs(a):
+    """Everything that a build needs."""
     if platform.system() != 'Linux' or platform.machine() not in XWIN_SHA256:
         fail(f'{platform.system()} {platform.machine()}: this needs Linux on x86-64 or ARM64')
     if sys.version_info < (3, 11):
@@ -134,6 +136,10 @@ def prepare(a):
     system = Path(wine.environment()['WINEPREFIX']) / 'drive_c' / 'windows' / 'system32'
     if r.returncode or not all((system / n).is_file() for n in ('kernel32.dll', 'ucrtbase.dll', 'vcruntime140.dll')):
         fail('Wine did not set up its folder. Run it by hand: WINEPREFIX=/tmp/w wine wineboot -i')
+
+
+def prepare(a):
+    programs(a)
     check_data(data())
     print(f'headless: ready. Checkout {SRC}, data {data()}, work folder {OUT}')
 
@@ -157,6 +163,13 @@ def build(a):
         fail(f'the build, {len(errors)} error(s), see {log}')
     for p in ([BIN / 'server.exe'] if a.what != 'core' else []) + ([CORE] if a.what != 'server' else []):
         print(f'{p}  {p.stat().st_size}')
+
+
+def package(a):
+    import package as steps
+    if not (SDK / 'complete').is_file():
+        programs(a)
+    return steps.main(a)
 
 
 def database(a):
@@ -267,6 +280,11 @@ def main():
     p.add_argument('--config', choices=['fast', 'release'], default='fast',
                    help='release optimizes over the whole program at the link and needs about 13 GB of memory')
     p.add_argument('--jobs', type=int, default=int(os.environ.get('SP64_CORES') or os.cpu_count()))
+    p = sub.add_parser('package', description='The complete mod (1) CIV5MPDLL for Windows on ARM. Installs nothing')
+    p.add_argument('--settings', type=Path, metavar='DIR', help='a package of this mod that is in use: keep what its owner has set in it')
+    p.add_argument('--builder', type=Path, metavar='DIR', help='checkout of vscode-civ5-mod-builder, default: next to the checkout')
+    p.add_argument('--accept-license', action='store_true', help="accept Microsoft's licenses for the downloads of the first time")
+    p.add_argument('--jobs', type=int, default=int(os.environ.get('SP64_CORES') or os.cpu_count()))
     p = sub.add_parser('database')
     p.add_argument('--mod', type=Path, action='append', default=[], help='another mod after the DLL mod, repeatable, in order')
     p.add_argument('--sql', type=Path, action='append', default=[], help='an extra .sql file after all mods, repeatable')
@@ -300,7 +318,7 @@ def main():
         return play(a, more)
     if a.command == 'compare':
         return subprocess.run([sys.executable, TOOLS / 'compare_runs.py', *a.runs]).returncode
-    return {'prepare': prepare, 'build': build, 'database': database, 'order': order}[a.command](a)
+    return {'prepare': prepare, 'build': build, 'package': package, 'database': database, 'order': order}[a.command](a)
 
 
 if __name__ == '__main__':
