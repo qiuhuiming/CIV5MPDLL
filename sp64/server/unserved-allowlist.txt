@@ -75,6 +75,10 @@ ICvUserInterface1::clearSelectedCities     city selection of the screen
 ICvUserInterface1::selectUnit              unit selection of the screen
 ICvUserInterface1::selectGroup             unit selection of the screen
 ICvUserInterface1::selectCity              city selection of the screen
+ICvUserInterface1::SetScratchDeal          items on the trade screen; the external player refuses trades
+ICvUserInterface1::SetAIRequestingConcessions  state of the trade screen
+ICvUserInterface1::SetHumanMakingDemand    state of the trade screen
+ICvUserInterface1::SetForceDiscussionModeQuitOnBack  state of the discussion screen
 ICvUserInterface1::selectLookAtCity        city selection of the screen
 ICvUserInterface1::addSelectedCity         city selection of the screen
 ICvUserInterface1::setLastSelectedUnit     UI selection

@@ -44,6 +44,7 @@ def verify(run, rc, start, steps, *, player=False):
     if not re.search(r'^server: run .*, slot decode problems 0,', report, re.M):
         raise ValueError('missing or unreliable engine interface report')
     over = re.search(r'^GAME OVER at turn (\d+): winner team (-?\d+), victory type (-?\d+)', report, re.M) if player else None
+    stopped = re.search(r'^PLAYER: stopped at turn (\d+)$', report, re.M) if player else None
     status = 'game_over' if over else 'passed'
     if not re.search(rf'^result: {status}; .*; Lua errors 0$', report, re.M):
         raise ValueError('run incomplete, early game over or Lua errors; see server-report.txt and Logs/Lua.log')
@@ -51,7 +52,7 @@ def verify(run, rc, start, steps, *, player=False):
         raise ValueError('missing or incomplete network loopback; see server-report.txt')
     before = summary_turn(run / 't000-summary.txt')
     after = summary_turn(run / 'final-summary.txt')
-    target = int(over[1]) if over else start + steps
+    target = int((over or stopped)[1]) if over or stopped else start + steps
     if (before, after) != (start, target) or not start <= target <= start + steps:
         raise ValueError(f'expected turns {start} -> {start + steps}, got {before} -> {after}')
     result = dict(start=before, end=after, summary_sha256=digest(run / 'final-summary.txt'))
@@ -59,7 +60,7 @@ def verify(run, rc, start, steps, *, player=False):
         turns = [int(t) for t in re.findall(r'^PLAYER: end turn (\d+)$', report, re.M)]
         if turns != list(range(start, after)) or 'Game.SetAIAutoPlay(' in report:
             raise ValueError('missing manual end orders or unexpected autoplay')
-        result['game_over'] = bool(over)
+        result.update(game_over=bool(over), stopped=bool(stopped))
         if over:
             result.update(winner_team=int(over[2]), victory_type=int(over[3]))
     return result
@@ -163,6 +164,9 @@ def main():
         result['ok'] = True
     except (OSError, ValueError, IndexError, struct.error) as exc:
         result['error'] = str(exc)
+        autosave = Path(result.get('folder', '')) / 'run' / 'autosave.Civ5Save'
+        if a.player and autosave.is_file():  # the start of the last turn
+            result['autosave'] = str(autosave)
     result['seconds'] = round(time.monotonic() - t, 3)
     print(json.dumps(result))
     return 0 if result['ok'] else 1

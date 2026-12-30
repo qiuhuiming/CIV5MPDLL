@@ -18,6 +18,12 @@ return function(s, options)
         if u.combat > 0 and u.type ~= "UNIT_SCOUT" then defenders = defenders + 1 end
         visited[u.x .. "," .. u.y] = true
     end
+    if s.leader then  -- agree to nothing
+        for i, opt in ipairs(options) do
+            if opt.type:match("^refuse") then return i end
+        end
+        return 1
+    end
     local best, score = nil, -math.huge
     for i, opt in ipairs(options) do
         local n = base[opt.kind] + (priorities[opt.type] or 0)

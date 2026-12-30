@@ -1,3 +1,73 @@
+-- Questions of AI leaders: the buttons of the game's DiscussionDialog.lua, in their order. Its replies carry the number of the
+-- button. "about" marks questions whose data names another player.
+local D, E = DiploUIStateTypes, FromUIDiploEventTypes
+local questions = {
+    -- Trades have no menu for the items, so they can only be refused, with the calls of TradeLogic.lua.
+    [D.DIPLO_UI_STATE_TRADE_AI_MAKES_OFFER] = {"offers a trade", false, "refuse"},
+    [D.DIPLO_UI_STATE_TRADE_AI_MAKES_DEMAND] = {"demands something for nothing", E.FROM_UI_DIPLO_EVENT_DEMAND_HUMAN_REFUSAL, "refuse"},
+    [D.DIPLO_UI_STATE_TRADE_AI_MAKES_REQUEST] = {"asks for help as a friend", E.FROM_UI_DIPLO_EVENT_REQUEST_HUMAN_REFUSAL, "refuse"},
+    [D.DIPLO_UI_STATE_DISCUSS_AGGRESSIVE_MILITARY_WARNING] = {"complains about your troops near the border",
+        E.FROM_UI_DIPLO_EVENT_AGGRESSIVE_MILITARY_WARNING_RESPONSE, "we mean no harm", "declare war"},
+    [D.DIPLO_UI_STATE_DISCUSS_I_ATTACKED_YOUR_MINOR_CIV] = {"attacked a city-state that you protect",
+        E.FROM_UI_DIPLO_EVENT_I_ATTACKED_YOUR_MINOR_CIV_RESPONSE, "forgive", "you will pay for this", about = true},
+    [D.DIPLO_UI_STATE_DISCUSS_I_BULLIED_YOUR_MINOR_CIV] = {"bullied a city-state that you protect",
+        E.FROM_UI_DIPLO_EVENT_I_BULLIED_YOUR_MINOR_CIV_RESPONSE, "forgive", "you will pay for this", about = true},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_ATTACKED_MINOR_CIV] = {"complains that you attacked a city-state",
+        E.FROM_UI_DIPLO_EVENT_ATTACKED_MINOR_RESPONSE, "not your business", "promise to withdraw"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_KILLED_MINOR_CIV] = {"complains that you conquered a city-state",
+        E.FROM_UI_DIPLO_EVENT_KILLED_MINOR_RESPONSE, "not your business"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_BULLIED_MINOR_CIV] = {"complains that you bullied a city-state",
+        E.FROM_UI_DIPLO_EVENT_BULLIED_MINOR_RESPONSE, "not your business", "promise to stop"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_EXPANSION_SERIOUS_WARNING] = {"warns you seriously about new cities",
+        E.FROM_UI_DIPLO_EVENT_EXPANSION_SERIOUS_WARNING_RESPONSE, "we settle where we please"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_EXPANSION_WARNING] = {"complains about new cities near the border",
+        E.FROM_UI_DIPLO_EVENT_EXPANSION_WARNING_RESPONSE, "we settle where we please", "promise to stop"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_PLOT_BUYING_SERIOUS_WARNING] = {"warns you seriously about buying land",
+        E.FROM_UI_DIPLO_EVENT_PLOT_BUYING_SERIOUS_WARNING_RESPONSE, "not your business"},
+    [D.DIPLO_UI_STATE_DISCUSS_YOU_PLOT_BUYING_WARNING] = {"complains about buying land near the border",
+        E.FROM_UI_DIPLO_EVENT_PLOT_BUYING_WARNING_RESPONSE, "not your business", "promise to stop"},
+    [D.DIPLO_UI_STATE_DISCUSS_WORK_WITH_US] = {"asks for a declaration of friendship",
+        E.FROM_UI_DIPLO_EVENT_WORK_WITH_US_RESPONSE, "accept", "refuse"},
+    [D.DIPLO_UI_STATE_DISCUSS_WORK_AGAINST_SOMEONE] = {"wants to work against another civilization",
+        E.FROM_UI_DIPLO_EVENT_WORK_AGAINST_SOMEONE_RESPONSE, "refuse", "refuse angrily", "accept", about = true},
+    [D.DIPLO_UI_STATE_DISCUSS_COOP_WAR] = {"wants a common war against another civilization",
+        E.FROM_UI_DIPLO_EVENT_COOP_WAR_RESPONSE, "refuse", "refuse angrily", "accept, but later", "accept, war now", about = true},
+    [D.DIPLO_UI_STATE_DISCUSS_COOP_WAR_TIME] = {"says that the time for the agreed common war has come",
+        E.FROM_UI_DIPLO_EVENT_COOP_WAR_NOW_RESPONSE, "war now", "refuse", about = true},
+    [D.DIPLO_UI_STATE_DISCUSS_PLAN_RESEARCH_AGREEMENT] = {"wants to plan a research agreement",
+        E.FROM_UI_DIPLO_EVENT_PLAN_RA_RESPONSE, "accept", "refuse"},
+    [D.DIPLO_UI_STATE_DISCUSS_AI_REQUEST_DENOUNCE] = {"asks you to denounce another civilization",
+        E.FROM_UI_DIPLO_EVENT_AI_REQUEST_DENOUNCE_RESPONSE, "accept", "refuse", about = true},
+    [D.DIPLO_UI_STATE_CAUGHT_YOUR_SPY] = {"caught your spy", E.FROM_UI_DIPLO_EVENT_CAUGHT_YOUR_SPY_RESPONSE, "we are not sorry", "apologize"},
+    [D.DIPLO_UI_STATE_KILLED_YOUR_SPY] = {"killed your spy", E.FROM_UI_DIPLO_EVENT_CAUGHT_YOUR_SPY_RESPONSE, "we are not sorry", "apologize"},
+    [D.DIPLO_UI_STATE_KILLED_MY_SPY] = {"apologizes for a spy that you killed", E.FROM_UI_DIPLO_EVENT_KILLED_MY_SPY_RESPONSE,
+        "do not forgive", "forgive"},
+    [D.DIPLO_UI_STATE_STOP_CONVERSIONS] = {"asks you to stop converting cities", E.FROM_UI_DIPLO_EVENT_STOP_CONVERSIONS, "refuse", "promise to stop"},
+    [D.DIPLO_UI_STATE_STOP_DIGGING] = {"asks you to stop taking artifacts", E.FROM_UI_DIPLO_EVENT_STOP_DIGGING, "refuse", "promise to stop"},
+}
+
+local function civilization(id)
+    return GameInfo.Civilizations[Players[id]:GetCivilizationType()].Type
+end
+
+-- The question comes alone, as in the game, where its dialog covers the map.
+local function ask(state, from, screen, data)
+    local options = {}
+    local question = questions[screen]
+    state.leader = {id = from, civilization = civilization(from), screen = screen,
+                    question = question and question[1] or "shows an unknown screen"}
+    if not question then
+        return {{kind = "answer", id = from, item = 0, type = "close"}}
+    end
+    if question.about then state.leader.about = civilization(data) end
+    for i = 3, #question do
+        options[#options + 1] = {kind = "answer", id = from, type = question[i], event = question[2],
+                                 item = question[i] == "refuse" and #question == 3 and 0 or i - 2, data = question.about and data or 0,
+                                 trade = screen == D.DIPLO_UI_STATE_TRADE_AI_MAKES_OFFER or nil}
+    end
+    return options
+end
+
 return function()
     local id = Game.GetActivePlayer()
     local player = Players[id]
@@ -7,7 +77,8 @@ return function()
         human = player and player:IsHuman() or false, active = player and player:IsTurnActive() or false,
         alive = player and player:IsAlive() or false, cities = {}, units = {},
     }
-    if not state.human or not state.alive or not state.active or state.autoplay ~= 0 then
+    local from, screen, data = PlayerLeader()
+    if not state.human or not state.alive or not (state.active or from) or state.autoplay ~= 0 then
         return state, options
     end
 
@@ -24,6 +95,19 @@ return function()
     state.happiness = player:GetExcessHappiness()
     state.moveDenominator = GameDefines.MOVE_DENOMINATOR
     state.blocker = player:GetEndTurnBlockingType()
+
+    -- What the player sees when it points at an enemy.
+    local function enemies(plot)
+        local list = {}
+        for i = 0, plot:GetNumUnits() - 1 do
+            local u = plot:GetUnit(i)
+            if u and not u:IsInvisible(team, false) and Teams[team]:IsAtWar(u:GetTeam()) then
+                list[#list + 1] = {type = GameInfo.Units[u:GetUnitType()].Type, owner = u:GetOwner(), damage = u:GetDamage(),
+                                   combat = u:GetBaseCombatStrength()}
+            end
+        end
+        return list
+    end
 
     local function describe(plot)
         local tile = {
@@ -46,6 +130,7 @@ return function()
             tile.feature = feature and feature.Type
             tile.resource = resource and resource.Type
             tile.enemy = plot:IsVisibleEnemyUnit(id)
+            tile.enemies = tile.enemy and enemies(plot) or nil
         end
         return tile
     end
@@ -78,7 +163,7 @@ return function()
                 local p = Map.PlotXYWithRangeCheck(shooter:GetX(), shooter:GetY(), dx, dy, radius)
                 if p and p:IsVisible(team) and p:IsVisibleEnemyUnit(id)
                     and shooter:CanRangeStrikeAt(p:GetX(), p:GetY()) then
-                    options[#options + 1] = {kind = kind, id = shooter:GetID(), x = p:GetX(), y = p:GetY()}
+                    options[#options + 1] = {kind = kind, id = shooter:GetID(), x = p:GetX(), y = p:GetY(), enemies = enemies(p)}
                 end
             end
         end
@@ -160,12 +245,14 @@ return function()
         elseif not c.puppet and not city:IsProductionAutomated() then
             for unit in GameInfo.Units() do
                 if city:CanTrain(unit.ID) then
-                    options[#options + 1] = {kind = "train", id = c.id, item = unit.ID, type = unit.Type}
+                    options[#options + 1] = {kind = "train", id = c.id, item = unit.ID, type = unit.Type,
+                                             turns = city:GetUnitProductionTurnsLeft(unit.ID, 0)}
                 end
             end
             for building in GameInfo.Buildings() do
                 if city:CanConstruct(building.ID) then
-                    options[#options + 1] = {kind = "construct", id = c.id, item = building.ID, type = building.Type}
+                    options[#options + 1] = {kind = "construct", id = c.id, item = building.ID, type = building.Type,
+                                             turns = city:GetBuildingProductionTurnsLeft(building.ID, 0)}
                 end
             end
         end
@@ -179,7 +266,8 @@ return function()
     elseif not tech and #state.cities > 0 then
         for row in GameInfo.Technologies() do
             if player:CanResearch(row.ID) then
-                options[#options + 1] = {kind = "research", id = row.ID, type = row.Type}
+                options[#options + 1] = {kind = "research", id = row.ID, type = row.Type,
+                                         turns = player:GetResearchTurnsLeft(row.ID, true)}
             end
         end
     end
@@ -198,5 +286,6 @@ return function()
             options[#options + 1] = {kind = "policy", id = policy.ID, type = policy.Type}
         end
     end
+    if from then options = ask(state, from, screen, data) end
     return state, options
 end

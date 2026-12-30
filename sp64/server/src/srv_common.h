@@ -184,7 +184,7 @@ Database::Connection* SrvDb();					// the gameplay database the server opened
 ICvEngineUtility4* SrvEngine();
 void SrvWaitForPlayer(PlayerTypes ePlayer);
 bool SrvPlayerWaiting();
-void SrvLeaderMessage(PlayerTypes from, DiploUIStateTypes state);
+void SrvLeaderMessage(PlayerTypes from, DiploUIStateTypes state, int iData);
 ICvUserInterface2* SrvUI();
 ICvEngineScriptSystem1* SrvScriptSystem();
 void SrvLogFilesClose();

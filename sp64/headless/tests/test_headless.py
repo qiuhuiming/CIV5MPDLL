@@ -1,17 +1,22 @@
 """python3 -m unittest discover -s sp64/headless/tests"""
 import io
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+import build_linux  # noqa: E402
 import compare_runs  # noqa: E402
 import gamedb  # noqa: E402
+import headless  # noqa: E402
+import mac  # noqa: E402
 import make_database  # noqa: E402
 import sqlite3717  # noqa: E402
 import wine  # noqa: E402
@@ -124,6 +129,66 @@ class Runs(unittest.TestCase):
         self.assertEqual(wine.windows_path('/a/b c'), 'Z:\\a\\b c')
         with mock.patch.dict(os.environ, DISPLAY=':0'):
             self.assertNotIn('DISPLAY', wine.environment())
+
+    def test_only_a_switch_keeps_the_lock_of_the_database(self):
+        for value, last in (('1', 'db_keep_lock=1'), ('0', 'db=Z:\\r\\a.db'), ('', 'db=Z:\\r\\a.db')):
+            with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, SP64_DB_KEEP_LOCK=value, WINEPREFIX=f'{d}/wine'), \
+                    mock.patch.object(wine, 'program', lambda: 'wine'), mock.patch.object(subprocess, 'run'):
+                config = Path(d) / 'server.cfg'
+                config.write_text('turns=1\ndb=/r/a.db\n')
+                wine.run(['server.exe', '--config', str(config)])
+                self.assertEqual(config.read_text().splitlines()[-1], last)
+
+
+class Compiler(unittest.TestCase):
+    def test_sources_below_users_are_no_option(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            fake = tmp / 'llvm' / 'clang-cl'
+            fake.parent.mkdir()
+            fake.write_text('#!/bin/sh\nfor a; do echo "$a"; done\n')
+            fake.chmod(0o755)
+            with mock.patch.object(build_linux, 'llvm_bin', lambda: fake.parent), mock.patch.object(build_linux, 'case_overlay'):
+                folder = build_linux.programs(tmp / 'out', tmp / 'sdk')
+
+            def seen(*args):
+                return subprocess.run([folder / 'clang-cl.exe', *args], capture_output=True, text=True).stdout.splitlines()[4:]
+            self.assertEqual(seen('/c', '/Users/a b/x.cpp', '/Users/y.c', '/Fo/Users/x.obj', 'Lua/z.cpp'),
+                             ['/c', '/Tp/Users/a b/x.cpp', '/Tc/Users/y.c', '/Fo/Users/x.obj', 'Lua/z.cpp'])
+            self.assertEqual(seen('/c', '--', '/Users/x.cpp'), ['/c', '--', '/Users/x.cpp'])
+
+
+class ExternalPlayer(unittest.TestCase):
+    def order(self, result, server=(0, '{"finished": true}'), **options):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / headless.RESULT).write_text(result)
+            (folder / headless.PROCESS).write_text('999999')
+            done = types.SimpleNamespace(returncode=server[0], stdout=server[1], stderr='no menu yet\n')
+            out = io.StringIO()
+            with mock.patch.object(subprocess, 'run', return_value=done), redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = headless.order(types.SimpleNamespace(folder=folder, wait=1, **{'pick': None, 'do': None, 'stop': False, 'json': False, **options}))
+            return code, out.getvalue()
+
+    def test_result_at_the_end(self):
+        head = 'Player session: x\n'
+        self.assertEqual(self.order(head + '{"ok": true}\n'), (0, '{"ok": true}\n'))
+        self.assertEqual(self.order(head + '{"ok": false}\n'), (1, '{"ok": false}\n'))
+        self.assertEqual(self.order(head + '{"ok": false}\n', (1, '')), (1, '{"ok": false}\n'))  # it ended before the first menu
+
+    def test_menu_and_no_menu(self):
+        self.assertEqual(self.order('', (0, '{"seq": 1}\n')), (0, '{"seq": 1}\n'))
+        self.assertEqual(self.order('', (1, '')), (1, ''))
+        self.assertEqual(self.order('', (1, 'turn 3\n')), (1, 'turn 3\n'))  # --do with a wrong text
+
+
+class Mac(unittest.TestCase):
+    def test_one_folder_per_checkout(self):
+        folders = set()
+        for path in ('/Users/a/one/CIV5MPDLL', '/Users/a/two/CIV5MPDLL'):
+            with mock.patch.object(mac, 'SRC', Path(path)):
+                folders.add(mac.checkout_folder())
+        self.assertEqual(len(folders), 2)
 
 
 if __name__ == '__main__':

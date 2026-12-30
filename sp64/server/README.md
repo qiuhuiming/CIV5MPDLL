@@ -173,7 +173,11 @@ python sp64/server/check_core.py @common --spec "$t/germany.json" --setup "$t/sp
 ```powershell
 python sp64/server/player_order.py $folder
 python sp64/server/player_order.py $folder --pick 1 1
+python sp64/server/player_order.py $folder --stop
 ```
+
+`--stop` saves the game in the current turn and ends the run as after its last turn. `--brief` prints the menu as short text.
+`--do TEXT ...` gives several orders by the beginning of their text in the short menu.
 
 Each call returns the pending JSON menu (`seq`, `state`, `options`) or a completion signal.
 Check the launcher's exit status and final JSON for success. The controller only needs this menu.
@@ -186,9 +190,12 @@ same engine send methods and DLL response handlers used for player input. A new 
 checks the previous action. An explicit end order releases the turn. The DLL can reopen it.
 The menus cover settling, nearby movement and attacks, worker improvements, production,
 research, policies, promotions and pantheons. The host closes informational greetings.
-Negotiations, advanced religion, congress and many special actions are outside this example.
+Questions of AI leaders are options of kind `answer`. Trades can only be refused.
+Other negotiations, advanced religion, congress and many special actions are outside this example.
 The setup loads selected gameplay listeners after map generation. Client-only events, buttons
 and map overrides are absent. A reported unsupported blocker stops the run.
+
+The server also writes `autosave.Civ5Save` at the start of every turn. A failed run names it in `autosave`.
 
 On success, `orders` names the JSONL journal and `checkpoint` names an isolated save for
 `--load` with the same core, DB and setup. New saves have an empty mod list. Lua controller

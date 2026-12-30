@@ -3,9 +3,10 @@
 -- engine's GameEvents dispatcher and game objects are shared with the host.
 -- No UI, UI events, map-generation overrides or synthetic startup events.
 assert(not SPHeadlessRulesLoaded, "SP rules already loaded")
-local root = assert(os.getenv("USERPROFILE")) ..
+-- SP64_SP_MOD names another folder of the mod, for example its project folder in a checkout.
+local root = (os.getenv("SP64_SP_MOD") or assert(os.getenv("USERPROFILE")) ..
     "/Documents/My Games/Sid Meier's Civilization 5/MODS/" ..
-    "(2) Super Power - Pillars of Sovereignty (v 11)/Gameplay/Lua/"
+    "(2) Super Power - Pillars of Sovereignty (v 11)") .. "/Gameplay/Lua/"
 local modules = {
     "Utility/UtilityFunctions",
     "AI/NewHandicap",
@@ -41,6 +42,9 @@ env.include = setfenv(function(name)
     local key = name:gsub("%.lua$", "")
     if key == "UtilityFunctions" or key == "PlotIterators" then
         return loadRule("Utility/" .. key)
+    end
+    if key == "LaborPowerHelp" then  -- names and rules of the labor power, only functions
+        return loadRule("../../UI/InGame/LaborPower/" .. key)
     end
     local result = hostInclude(name)
     assert(result and result[1], "Cannot include " .. name)

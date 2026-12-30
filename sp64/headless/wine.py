@@ -63,6 +63,8 @@ def run(command, cap_bytes=None, timeout=None, log=print, env=None, **options):
             paths.append(value)
             line = f'{key}={windows_path(value)}'
         lines.append(line)
+    if os.environ.get('SP64_DB_KEEP_LOCK') == '1':
+        lines.append('db_keep_lock=1')
     config.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     done = subprocess.run([program(), command[0], '--config', windows_path(config)], timeout=timeout, env=full, **options)
     report = config.parent / 'server-report.txt'

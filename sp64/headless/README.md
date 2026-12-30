@@ -1,16 +1,47 @@
 # Headless games on Linux
 
-Change the DLL or its SQL, build, make the database and play a game on an x86-64 Linux machine, without Windows, a
-display or an installed game. The programs are the ones of `sp64/`: the same `server.exe` and the same x64 game core,
+Change the DLL or its SQL, build, make the database and play a game on Linux or on a Mac, without Windows, a
+display or an installed game. The programs are the ones of `sp64/`: the same `server.exe` and the same 64-bit game core,
 compiled with clang-cl and started with Wine. Nothing here changes the Windows build.
 
-## Once per machine
+The machine decides the target: x64 programs on x86-64, ARM64 programs on ARM64. Nothing is emulated.
+
+## On a Mac
+
+The same commands work on a Mac. They run in a Linux container, which the first one makes. Install [OrbStack](https://orbstack.dev)
+or Docker Desktop, put the [files of the game](#the-files-of-the-game) into `~/sp64-headless/data`, then:
+
+```sh
+export SP64_SRC=<checkout or worktree>      # default: the checkout that holds these tools
+hl() { python3 <checkout>/sp64/headless/headless.py "$@"; }
+hl prepare --accept-license                 # once. Accepts Microsoft's license, see below
+hl build                                    # afterwards: hl build --what core
+hl database --mod "<Super Power>" --mod "<Barbarian King>"
+hl play --steps 30
+```
+
+- **Processor:** the container uses 4 cores for everything that runs in it at the same time. `export SP64_CORES=8` changes that,
+  also for a running container.
+- **Files:** the container sees the home folder read-only, so every path is the same on both sides. A path outside of it,
+  like `/tmp`, does not work. Results are in `~/sp64-headless/<checkout>-<hash>/`: `build`, `play.db`, `runs`. Each checkout has its own.
+- **Uncommitted changes** are built as they are. Linked worktrees work.
+- **Times** on an Apple M5 Pro with 4 cores: `prepare` 3 to 5 minutes, the first `build` 1.5 minutes, `build --what core` 35 seconds, 30 turns
+  on the tiny map 2.5 seconds and on the standard map 3.5 seconds.
+- **Speed:** here the server keeps the lock that SQLite otherwise takes and gives back for every query (`db_keep_lock=1` in
+  `server.cfg`). The turns take a third less time, and as long as in Windows on the same Mac. The game is the same.
+  `export SP64_DB_KEEP_LOCK=0` turns it off.
+- **To free the memory:** `docker stop sp64-headless`. The next command starts it again. This ends a game that waits for orders.
+- `docker rm -f sp64-headless` and `docker volume rm sp64-headless` remove the container and the Windows headers.
+
+## Once per Linux machine
 
 Ubuntu 24.04, x86-64, 4 GB of memory, 5 GB of disk. As root:
 
 ```sh
 apt-get update && apt-get install -y --no-install-recommends python3 git openssh-client ca-certificates gcc libc6-dev cmake ninja-build clang-19 clang-tools-19 lld-19 llvm-19 wine wine64
 ```
+
+On ARM64 take Debian 13 with the same packages. The Wine 9.0 of Ubuntu 24.04 does not start there.
 
 As any user, in the checkout:
 
@@ -34,13 +65,13 @@ With `SP64_SRC` the tools of one checkout work on another one, for example on a 
 ## Change, build, play
 
 ```sh
-H="python3 sp64/headless/headless.py"
-$H build                              # server.exe and the core, 2 to 5 minutes. Afterwards: $H build --what core
-$H database --mod "<Super Power>" --mod "<Barbarian King>"      # one second
-$H play --steps 30                    # a new game on a tiny map with fixed seeds
-$H play --steps 20 --save t20         # prints the path of t20.Civ5Save
-$H play --load <t20.Civ5Save> --steps 10
-$H play --steps 1 --check my_test.lua
+hl() { python3 sp64/headless/headless.py "$@"; }
+hl build                              # server.exe and the core, 2 to 5 minutes. Afterwards: hl build --what core
+hl database --mod "<Super Power>" --mod "<Barbarian King>"      # one second
+hl play --steps 30                    # a new game on a tiny map with fixed seeds
+hl play --steps 20 --save t20         # prints the path of t20.Civ5Save
+hl play --load <t20.Civ5Save> --steps 10
+hl play --steps 1 --check my_test.lua
 ```
 
 - **C++ changed:** `build --what core`. A mistake is printed as `file(line,column): error: ...` with exit code 1.
@@ -59,11 +90,67 @@ for another map or `--setup` for Lua before the first turn. In Lua, `assert` and
 A game can end early, for example when player 0 has lost its last city. Such a run does not
 pass and `server-report.txt` says `GAME OVER`. For longer games use `--spec sp64/server/specs/continents-standard-fixed-seed.json`.
 
+## Play the human side
+
+The game waits for an order, you choose from a menu, and the game shows the next menu. The other civilizations are played
+by the AI of the game. Your side has no autoplay.
+
+```sh
+hl play --player external --steps 20 --spec <checkout>/sp64/server/specs/continents-standard-fixed-seed.json --sp-lua "<Super Power>"
+hl order <folder> --pick SEQ CHOICE     # one order, returns with the next menu
+hl order <folder> --do "move 16385 (10,33)" "skip 24578" "research TECH_POTTERY" end      # several orders by their text
+hl order <folder>                       # the open menu again
+hl order <folder> --stop                # save the game in this turn and end it
+```
+
+`play` starts the game in the background and prints its folder and the first menu. `<checkout>` is the one of `SP64_SRC`.
+`SEQ` is the number in the line `seq N, choose one:`, `CHOICE` the number in front of an option. A wrong or old number changes
+nothing and gives exit code 1. **The numbers of the options change after every order.** For several orders at once use `--do` with the
+beginning of the text of each option, in whole words. It stops at the first text that does not fit exactly one option, says which, and shows the menu.
+
+- **The menu** shows only what your civilization sees. First the state of the turn, your cities and units, then the options:
+
+  | Option | Meaning |
+  |---|---|
+  | `move`, `attack` | go one tile, or attack the enemy on it. A move names the tile, `reveals N` counts the unknown tiles around it, `can improve it` marks work for a worker |
+  | `shoot`, `bombard` | ranged attack of a unit, of a city |
+  | `found`, `build`, `promote` | found a city, improve the tile, take a promotion |
+  | `skip` | nothing more this turn. A damaged unit heals. It gets no other order in this turn |
+  | `train`, `construct` | for a city that makes nothing, with the turns that it takes |
+  | `research`, `free_tech`, `branch`, `policy`, `pantheon` | when there is something to choose. `branch` opens a policy tree |
+  | `answer` | a leader of the AI wants something. The line `leader ...` says what. Answer first, then the other options come back |
+  | `end` | ends the turn. It appears only when nothing is left to choose |
+
+- **After `end`** the menu can still show the same turn, for example when an enemy comes near a worker and stops its work. Give the orders and `end` again.
+  While leaders wait, the menu can show the old turn too. The new turn begins after the last answer.
+- **Cities and units** have separate numbers, so a city and a unit can have the same one. `no way to` lists the tiles next to a unit
+  that it cannot enter now. Enemies are shown only next to your units and as targets of `shoot` and `bombard`.
+- **Units:** `moves` counts tiles of flat land, below 0 after rough land. A unit that builds has no options until it is finished.
+  Enemies are shown as `[type of owner strength damage]`. `owner` is a player: 0 is you, 63 the barbarians, 22 to 62 are city-states.
+- **The map:** north is y + 1. In odd rows (y) tiles are half a tile further east.
+- **Nothing reports events.** Compare your units, gold and cities with the last menu to see losses, ruins and rewards.
+- **`--sp-lua`** runs the gameplay scripts of Super Power, its project folder is the same as for `database --mod`. Without it the
+  game has only the rules of the database and of the DLL.
+- **At the end**, after `--steps` turns or `--stop`, the last call prints the line of JSON of `play`. `orders` is the journal of
+  all orders and `checkpoint` the save. Go on with `hl play --player external --load <checkpoint> --steps 20 --sp-lua "<Super Power>"`.
+- **If the game fails**, `autosave` in the JSON is the save of the start of the last turn. Load it in the same way.
+- **`hl order <folder> --json`** prints all fields of the menu, also the land around units that need no order.
+- The game waits for up to seven days, `--timeout SECONDS` changes that. Several games can run at the same time.
+- Server and scripts come from `SP64_SRC`. For the core of a checkout without these functions, build it as usual, then set `SP64_SRC` to a
+  checkout that has them, `build` there once, and play with `--core <results>/build/core/CvGameCore_Expansion2.dll --db <results>/play.db`,
+  where `<results>` is the folder of the older checkout with its build.
+
+There is no menu for: starting diplomacy, accepting trades (they can only be refused), trade routes, religions after the pantheon,
+specialists, gold purchases, great people, roads, a move over several tiles, or a change of the current production or research. If
+the game demands such a choice before the end of the turn, the run fails and says `unsupported end-turn blocker`.
+
+## Compare two builds
+
 To find the turn in which two builds start to play differently:
 
 ```sh
-$H play --steps 60 --setup sp64/headless/turns.lua      # with each build, note the folders
-$H compare <folder A> <folder B>
+hl play --steps 60 --setup sp64/headless/turns.lua      # with each build, note the folders
+hl compare <folder A> <folder B>
 ```
 
 ## The files of the game
@@ -116,6 +203,11 @@ The server was the one built on Linux in all of them.
 "Windows" is the x64 emulation of Windows 11 on ARM, and Linux an amd64 container on an Apple processor. A computer with
 an x86-64 processor was not tried.
 
+The ARM64 programs were compared on an Apple processor with 30 turns on the standard map and `--config release`: built in the
+container and on Windows 11, each of the two played in the container and on Windows. All games are equal line by line.
+
+On ARM64 Windows also takes `CvLocalization` from MSVC, here clang-cl compiles it.
+
 **Compiler.** On Windows `build.py` lets MSVC compile `CvGame.cpp`, because clang-cl with optimization leaves a trap in
 the constructor of `CvGame`. MSVC does not run on Linux, so here clang-cl compiles this one file without optimization.
 The games above show no difference from it. If a game on Windows ever differs, look at this file first.
@@ -123,10 +215,10 @@ The games above show no difference from it. If a game on Windows ever differs, l
 
 **Not covered:** rendering, UI, the 32-bit proxy, multiplayer over a network, scripts that a mod adds to the game's UI.
 
-## Other machines
+## ARM64
 
-ARM64 is not supported. `deps/vp64build-rel.tar.gz` holds x64 libraries only. An ARM machine needs either an emulator for x86-64
-programs, or ARM64 builds of these libraries (`SP64_ARCH=arm64`, see `build_sp64_arm64.cmd`) and an ARM64 Wine. Neither was tried.
+`deps/vp64build-rel.tar.gz` holds x64 libraries only. On ARM64 `build` compiles these libraries itself in some seconds, with the
+source of protobuf 2.5.0 that `prepare` downloads. ARM64 needs Wine 10. A core for ARM64 does not run in a game of x64 programs.
 
 ## Tests
 

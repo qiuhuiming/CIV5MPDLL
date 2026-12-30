@@ -420,11 +420,11 @@ public:
 	}
 	bool getPlayerOption(PlayerOptionTypes e) override { EHIT(getPlayerOption); return PlayerOptionValue(e); }
 	bool CanAdvanceTurn() override { EHIT(CanAdvanceTurn); return true; }
-	void GameplayDiplomacyAILeaderMessage(PlayerTypes from, DiploUIStateTypes state, const char*, LeaderheadAnimationTypes, int) override
+	void GameplayDiplomacyAILeaderMessage(PlayerTypes from, DiploUIStateTypes state, const char*, LeaderheadAnimationTypes, int iData) override
 	{
 		EHIT(GameplayDiplomacyAILeaderMessage);
 		if(s_eController != NO_PLAYER)
-			SrvLeaderMessage(from, state);
+			SrvLeaderMessage(from, state, iData);
 	}
 	bool GetDone() override { EHIT(GetDone); return s_bDone; }
 	void SetDone(bool b) override { EHIT(SetDone); s_bDone = b; }

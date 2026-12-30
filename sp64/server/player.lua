@@ -1,5 +1,5 @@
 -- Runs in a private run directory. The outside controller can only select an
--- index in the current menu. Never evaluate commands or Lua from its replies.
+-- index in the current menu, or 0 to stop. Never evaluate commands or Lua from its replies.
 local inspect = dofile("../player_options.lua")
 
 local function json(value)
@@ -112,7 +112,7 @@ return function(mode)
     local seq, last = 0, nil
     function PlayerStep()
         local s, options = inspect()
-        assert(s.human and s.alive and s.active and s.autoplay == 0, "expected an active human")
+        assert(s.human and s.alive and (s.active or s.leader) and s.autoplay == 0, "expected an active human")
         if last then
             assert(verify(last, s), "order did not take effect: " .. json(last))
         end
@@ -125,7 +125,7 @@ return function(mode)
         end
         seq = seq + 1
         local i = choose(s, options, seq)
-        local order = assert(options[i], "invalid selection for decision " .. seq)
+        local order = i == 0 and {kind = "stop"} or assert(options[i], "invalid selection for decision " .. seq)
         local kind = order.kind
         if kind == "attack" or kind == "shoot" then
             order.attacks = Players[s.player]:GetUnitByID(order.id):GetNumAttacksMadeThisTurn()
@@ -139,12 +139,19 @@ return function(mode)
         if missions[kind] then
             local move = kind == "move" or kind == "attack" or kind == "shoot"
             PlayerOrder("mission", order.id, missions[kind], move and order.x or order.item or -1, move and order.y or -1)
+        elseif kind == "answer" then
+            if order.event then
+                Game.DoFromUIDiploEvent(order.event, order.id, order.item, order.data)
+            elseif order.trade then
+                Players[order.id]:DoTradeScreenClosed(true)
+            end
+            PlayerOrder(kind)
         elseif kind == "bombard" then
             PlayerOrder(kind, order.id, order.x, order.y, TaskTypes.TASK_RANGED_ATTACK)
         else
             PlayerOrder(kind, order.id, order.item)
         end
         last = nil
-        if kind ~= "end" then last = order end
+        if kind ~= "end" and kind ~= "stop" and kind ~= "answer" then last = order end
     end
 end

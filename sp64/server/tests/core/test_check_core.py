@@ -51,6 +51,13 @@ class CheckCore(unittest.TestCase):
         self.assertTrue(result['game_over'])
         self.assertEqual(result['end'], 118)
 
+    def test_controller_can_stop_early(self):
+        self.report.write_text(self.good + 'PLAYER: end turn 117\nPLAYER: stopped at turn 118\n')
+        with self.assertRaises(ValueError):
+            verify(self.run, 0, 117, 5)
+        result = verify(self.run, 0, 117, 5, player=True)
+        self.assertEqual((result['stopped'], result['end']), (True, 118))
+
     def test_incomplete_run(self):
         for field in ('slot decode problems 0', 'Lua errors 0', 'undelivered 0', 'result: passed'):
             with self.subTest(field=field), self.assertRaises(ValueError):
