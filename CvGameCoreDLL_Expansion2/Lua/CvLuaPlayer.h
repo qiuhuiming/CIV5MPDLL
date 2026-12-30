@@ -1564,8 +1564,14 @@ protected:
 	LUAAPIEXTN(GetProvinceAutonomy, int, iProv);
 	LUAAPIEXTN(SetProvinceAutonomy, void, iProv, iValue);
 	LUAAPIEXTN(IsCapitalProvince, bool, iProv);
+	LUAAPIEXTN(IsProvincePlanningEnabled, bool);
+	LUAAPIEXTN(IsCapitalProductionDelegated, bool, iProv);
+	LUAAPIEXTN(SetCapitalProductionDelegated, bool, iProv, iCapital, iEnabled);
+	LUAAPIEXTN(GetProvinceWorkPlan, int, iProv);
 	LUAAPIEXTN(GetNationalStrategy, int);
 	LUAAPIEXTN(SetNationalStrategy, void, iStrategy);
+	LUAAPIEXTN(GetProvincePurchaseQuote, int, iProv, iCity);
+	LUAAPIEXTN(ApproveProvincePurchase, bool, iProv, iCity, iKind, iTarget, iCost, iTurn);
 	LUAAPIEXTN(GetProvinceChronicleCount, int);
 	LUAAPIEXTN(GetProvinceChronicleField, int, iIndex, iField);
 	LUAAPIEXTN(GetProvinceChronicleEventCount, int, iIndex);

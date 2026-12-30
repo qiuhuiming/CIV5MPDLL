@@ -122,10 +122,14 @@ bool CvCityScaleEntry::CacheResults(Database::Results& kResults, CvDatabaseUtili
 		Database::Results* pResults = kUtility.GetResults(strKey);
 		if (pResults == NULL)
 			pResults = kUtility.PrepareResults(strKey, "select Cap from CityScale_LaborPowerCap where CityScaleType = ?;");
-		pResults->Bind(1, szThisType, lenThisType, false);
-		if (pResults->Step())
-			m_iLaborPowerCap = pResults->GetInt(0);
-		pResults->Reset();
+		// Older mod databases can predate the optional labor cap table.
+		if (pResults)
+		{
+			pResults->Bind(1, szThisType, lenThisType, false);
+			if (pResults->Step())
+				m_iLaborPowerCap = pResults->GetInt(0);
+			pResults->Reset();
+		}
 	}
 
 #ifdef DEBUG_CvCityScaleEntry

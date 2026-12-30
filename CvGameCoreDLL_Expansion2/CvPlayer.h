@@ -2180,7 +2180,7 @@ public:
 	// 3 subjugation, 4 allegiance, 5 resolution, 6 restoration). Recorded in
 	// the chronicle so the annals can say why a civ submitted.
 	void AddVassal(PlayerTypes e, int iHow = 0);
-	void RemoveVassal(PlayerTypes e);
+	void RemoveVassal(PlayerTypes e, bool bDeclaringPunitiveWar = false);
 	// Loyalty: willingness to stay, capped by rank
 	int GetVassalLoyalty(PlayerTypes eVassal) const;
 	void SetVassalLoyalty(PlayerTypes eVassal, int iValue);
@@ -2193,7 +2193,7 @@ public:
 	// Gold the overlord pays to promote a vassal to its next rank.
 	int GetVassalRankUpGold(PlayerTypes eVassal) const;
 	bool CanRankUpVassal(PlayerTypes eVassal) const;
-	void DoVassalRankUp(PlayerTypes eVassal);
+	bool DoVassalRankUp(PlayerTypes eVassal);
 	void DoVassalRankMandateTurn();
 	int GetVassalGiftLoyalty(PlayerTypes eVassal) const;
 	void DoVassalGift(PlayerTypes eVassal);
@@ -2418,7 +2418,7 @@ public:
 	int GetCityProvince(int iCityID) const;
 	int GetProvinceCityCount(int iProv) const;
 	bool AppointProvinceOfficial(int iProv, int iPost, int iCandidate);
-	void DismissProvinceOfficial(int iProv, int iPost);
+	void DismissProvinceOfficial(int iProv, int iPost, bool replacing = false);
 	void DoProvinceTurn();
 	// Migrate old save data (loyalty -> ability)
 	void MigrateProvinceOfficialData();
@@ -2441,13 +2441,30 @@ public:
 	// Province treasury: a share of local gold kept for provincial spending.
 	int GetProvinceTreasury(int iProv) const;
 	int GetProvinceTreasuryCap(int iProv) const;
+	void ReconcileProvinceCapacity(int iProv);
 	void ChangeProvinceTreasury(int iProv, int iChange);
 	bool SpendProvinceTreasury(int iProv, int iGold);
 	bool DepositProvinceTreasury(int iProv, int iGold);
 	bool IsCapitalProvince(int iProv) const;
 	void DoProvinceTreasuryTurn();
 	void DoProvinceBuildTurn();
+	int GetProvincePurchaseQuote(int p, int cityID, int& kind, int& target);
+	bool ApproveProvincePurchase(int p, int cityID, int kind, int target, int cost, int turn);
+private:
+	friend class CvProvinceProductionAI;
+	bool CompleteProvincePurchase(int p, int cityID, int kind, int target, int cost);
+public:
 	// 0 = direct rule, 1 = review (build only), 2 = full autonomy.
+	bool IsProvincePlanningEnabled() const;
+	bool IsProvinceGovernanceEnabled() const;
+	bool IsProvinceSiegeEnabled() const;
+	int GetProvinceLastEvent(int province, int type, int& a, int& b) const;
+	void CopyProvinceReports(int province, std::vector<int>& fields) const;
+	void RecordProvinceConditions(int province, int hunger, int damage);
+	bool IsProvinceTacticsEnabled() const;
+	bool CanPlanProvinceCity(int province, const CvCity* city) const;
+	bool IsCapitalProductionDelegated(int province) const;
+	bool SetCapitalProductionDelegated(int province, int capitalID, bool enable);
 	int GetProvinceAutonomy(int iProv) const;
 	void SetProvinceAutonomy(int iProv, int iValue);
 	// Province production queue: player-ordered building/unit/project list.
@@ -2466,7 +2483,7 @@ public:
 	void DoBackstabWarningTurn();
 	// Levied troops gathered at the capital engage enemies near it.
 	void DoLevyDefenseTurn();
-	int GetProvinceGarrisonCount(int iProv) const;
+	int GetProvinceGarrisonCount(int iProv, bool landOnly = false, bool includeSupport = false) const;
 	int GetProvinceGarrisonTarget(int iProv) const;
 	// Province military mission: 1 = exterminate barbarians near a target plot.
 	// A province can hold several missions at once; slot 0 is exposed through
@@ -2475,6 +2492,7 @@ public:
 	int GetProvinceMissionFieldAt(int iProv, int iIndex, int iField) const;
 	int GetProvinceMissionCount(int iProv) const;
 	void SetProvinceMissionState(int iProv, int iState);
+	void ContinueProvinceCampaign(int province, int slot);
 	void SetProvinceMissionStateAt(int iProv, int iIndex, int iState);
 	void SetProvinceMission(int iProv, int iType, int iX, int iY, int iDeadline, bool bCrossBorder);
 	bool RemoveProvinceMissionAt(int iProv, int iIndex);
@@ -2482,6 +2500,9 @@ public:
 	void DoProvinceMissionTurn();
 	void DoProvinceUnitOrders();
 	void DoAIProvinceMissionTurn();
+private:
+	void QueueProvinceMission(int iProv, int iType, int iX, int iY, int iDeadline, bool bCrossBorder);
+public:
 	// One-click orders: raise raid missions in every province, or rush aid to
 	// every province currently at war.
 	int LaunchGlobalRaidMissions();
@@ -3742,6 +3763,7 @@ protected:
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 	// Vassal suzerain relationship
+	void ResetVassalState(PlayerTypes e, bool bDeclaringPunitiveWar);
 	PlayerTypes m_eOverlord;
 	std::vector<int> m_vecVassals;
 	// Loyalty and rank per vassal, indexed by vassal player id

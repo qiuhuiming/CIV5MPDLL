@@ -26,6 +26,13 @@
 
 namespace
 {
+	// Permanent alliances are stored on the majors, independently of the minor's current ally.
+	void ClearPermanentAlliesForMinor(PlayerTypes eMinor)
+	{
+		for (int i = 0; i < MAX_MAJOR_CIVS; ++i)
+			GET_PLAYER((PlayerTypes)i).SetPermanentAlly(eMinor, false);
+	}
+
 	// Quest notifications name a building whose id comes from the quest data, and the getter returns
 	// NULL for an id this build has no entry for.
 	const char* GetBuildingDescriptionKeySafe(BuildingTypes eBuilding)
@@ -3692,6 +3699,10 @@ void CvMinorCivAI::DoTurn()
 /// Minor is now dead or alive (haha, get it?)
 void CvMinorCivAI::DoChangeAliveStatus(bool bAlive)
 {
+	// Also clear stale flags on revival if the minor died in a save from an older DLL.
+	if (!bAlive || GetPlayer()->isEverAlive())
+		ClearPermanentAlliesForMinor(GetPlayer()->GetID());
+
 	if (!bAlive)
 	{
 		// Final check for quests
@@ -12671,16 +12682,8 @@ void CvMinorCivAI::DoAcquire(PlayerTypes eMajor, int &iNumUnits, int& iCapitalX,
 void CvMinorCivAI::DoAcquire(PlayerTypes eMajor, int &iNumUnits, int& iCapitalX, int& iCapitalY)
 #endif
 {
-	// Clean up permanent ally status when CS is acquired/conquered
-	// (SetPermanentAlly keeps the prestige-exempt count in sync on its own)
-	for (int i = 0; i < MAX_MAJOR_CIVS; i++)
-	{
-		PlayerTypes e = (PlayerTypes)i;
-		if (GET_PLAYER(e).isAlive() && GET_PLAYER(e).IsPermanentAlly(GetPlayer()->GetID()))
-		{
-			GET_PLAYER(e).SetPermanentAlly(GetPlayer()->GetID(), false);
-		}
-	}
+	// A buyout ends the alliance before any units or cities change hands.
+	ClearPermanentAlliesForMinor(GetPlayer()->GetID());
 
 	// Take their units
 	CvUnit* pLoopUnit = NULL;

@@ -236,3 +236,132 @@ void CvCentralTreasury::HandleEmergencyTransfers(void)
 		}
 	}
 }
+
+// The aid debit follows DoGold. Negative income is rounded up to a whole gold
+// so even a fractional deficit cannot consume the emergency cash next turn.
+bool CvCentralTreasury::IsCoordinated() const
+{
+	return m_pPlayer && MOD_GLOBAL_SUZERAIN && m_pPlayer->IsSuzerainCiv() &&
+		SuzerainTreasuryDefine("SUZERAIN_PROVINCE_COORDINATION") > 0;
+}
+
+int CvCentralTreasury::GetProtectedGold() const
+{
+	if (!IsCoordinated()) return 0;
+	const long long rate = m_pPlayer->calculateGoldRateTimes100();
+	const long long floor = std::max(0, SuzerainTreasuryDefine("SUZERAIN_TREASURY_MIN_GOLD"));
+	return (int)std::min((long long)INT_MAX, floor + m_pPlayer->GetEconomicAidExpensePerTurn() +
+		(rate < 0 ? (99 - rate) / 100 : 0));
+}
+
+static int ShareOf(int cash, int percent)
+{
+	return (int)((long long)cash * std::max(0, std::min(100, percent)) / 100);
+}
+
+int CvCentralTreasury::GetFundingTarget(int p) const
+{
+	if (!IsCoordinated() || m_pPlayer->IsCapitalProvince(p) || m_pPlayer->GetProvinceCityCount(p) <= 0) return 0;
+	const int cap = m_pPlayer->GetProvinceTreasuryCap(p);
+	const int reserve = ShareOf(cap, SuzerainTreasuryDefine("SUZERAIN_PROVINCE_TREASURY_RESERVE_PERCENT"));
+	const int base = ShareOf(cap, SuzerainTreasuryDefine("SUZERAIN_TREASURY_POOR_PERCENT"));
+	int scale = 100;
+	if (m_pPlayer->GetProvinceWar(p) || m_pPlayer->GetProvinceMobilization())
+		scale = std::max(scale, SuzerainTreasuryDefine("SUZERAIN_TREASURY_WAR_BONUS_PERCENT"));
+	else if (m_pPlayer->GetProvinceBorder(p))
+		scale = std::max(scale, SuzerainTreasuryDefine("SUZERAIN_TREASURY_BORDER_BONUS_PERCENT"));
+	return std::max(reserve, (int)std::min((long long)cap, (long long)base * scale / 100));
+}
+
+// Proportional grants with largest remainders, ties by province ID. No
+// iterative gold-by-gold loop and no lost budget when a small gap closes.
+static std::vector<int> SplitProvincialGold(const std::vector<int>& gaps, int budget)
+{
+	long long total = 0;
+	for (size_t p = 0; p < gaps.size(); ++p) total += gaps[p];
+	if (total <= budget) return gaps;
+	std::vector<int> result(gaps.size(), 0);
+	if (budget <= 0) return result;
+	std::vector<std::pair<long long, int> > order;
+	int left = budget;
+	for (size_t p = 0; p < gaps.size(); ++p)
+	{
+		if (gaps[p] <= 0) continue;
+		const long long numerator = (long long)gaps[p] * budget;
+		result[p] = (int)(numerator / total);
+		left -= result[p];
+		order.push_back(std::make_pair(-(numerator % total), (int)p));
+	}
+	std::sort(order.begin(), order.end());
+	for (int n = 0; n < left; ++n) ++result[order[n].second];
+	return result;
+}
+
+void CvCentralTreasury::SettleProvinces(const std::vector<int>& retention)
+{
+	if (!IsCoordinated() || !m_pPlayer->isAlive()) return;
+	CvPlayer& owner = *m_pPlayer;
+	const int count = owner.GetProvinceCount();
+	if (!count || retention.size() != (size_t)count) return;
+	const int floor = GetProtectedGold();
+	const int reservePct = SuzerainTreasuryDefine("SUZERAIN_PROVINCE_TREASURY_RESERVE_PERCENT");
+	const int richPct = SuzerainTreasuryDefine("SUZERAIN_TREASURY_RICH_PERCENT");
+	const int transferPct = SuzerainTreasuryDefine("SUZERAIN_TREASURY_TRANSFER_PERCENT");
+	const int share = SuzerainTreasuryDefine("SUZERAIN_TREASURY_DISTRIBUTE_PERCENT");
+	std::vector<int> target(count), donors(count), reserve(count), grants(count);
+	// Freeze export limits before retention and grants. Incoming money can
+	// never be exported again in this settlement.
+	for (int p = 0; p < count; ++p)
+	{
+		target[p] = GetFundingTarget(p);
+		if (target[p] <= 0) continue;
+		reserve[p] = ShareOf(owner.GetProvinceTreasuryCap(p), reservePct);
+		const int balance = owner.GetProvinceTreasury(p);
+		if (richPct > 0 && transferPct > 0 && owner.GetProvinceAutonomy(p) == 2 &&
+			!owner.GetProvinceWar(p) && !owner.GetProvinceMobilization() &&
+			balance > (long long)target[p] * richPct / 100)
+			donors[p] = ShareOf(std::max(0, balance - target[p]), transferPct);
+	}
+	const std::vector<int> kept = SplitProvincialGold(retention, std::max(0, owner.GetTreasury()->GetGold() - floor));
+	for (int p = 0; p < count; ++p)
+		if (kept[p] > 0 && !owner.DepositProvinceTreasury(p, kept[p])) return;
+
+	int pool = ShareOf(std::max(0, owner.GetTreasury()->GetGold() - floor), share);
+	// Meet minimum reserves first, then active fronts, then ordinary needs.
+	// Each pass sees actual deposits and the remaining donor envelopes.
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		std::vector<int> gap(count, 0);
+		for (int p = 0; p < count; ++p)
+		{
+			if (pass == 1 && !owner.GetProvinceWar(p)) continue;
+			gap[p] = std::max(0, (pass == 0 ? reserve[p] : target[p]) - owner.GetProvinceTreasury(p));
+		}
+		const std::vector<int> aid = SplitProvincialGold(gap, pool);
+		for (int p = 0; p < count; ++p)
+		{
+			if (aid[p] <= 0 || !owner.DepositProvinceTreasury(p, aid[p])) continue;
+			pool -= aid[p];
+			gap[p] -= aid[p];
+			grants[p] += aid[p];
+		}
+		for (int from = 0; from < count; ++from)
+		{
+			if (donors[from] <= 0) continue;
+			const std::vector<int> send = SplitProvincialGold(gap, donors[from]);
+			for (int to = 0; to < count; ++to)
+			{
+				const int amount = send[to];
+				if (amount <= 0 || from == to || !owner.SpendProvinceTreasury(from, amount)) continue;
+				owner.ChangeProvinceTreasury(to, amount);
+				donors[from] -= amount;
+				gap[to] -= amount;
+				owner.AddProvinceReport(from, CvPlayer::SuzerainReportType("SUZERAIN_REPORT_TRANSFER_OUT", 8), to, amount);
+				owner.AddProvinceReport(to, CvPlayer::SuzerainReportType("SUZERAIN_REPORT_TRANSFER_IN", 9), from, amount);
+			}
+		}
+	}
+	for (int p = 0; p < count; ++p)
+		if (kept[p] || grants[p])
+			owner.AddProvinceReport(p, CvPlayer::SuzerainReportType("SUZERAIN_REPORT_BUDGET", 18), kept[p], grants[p]);
+}

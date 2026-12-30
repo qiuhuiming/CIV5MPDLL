@@ -1858,6 +1858,15 @@ void CvEconomicAI::DoHurry()
 		{
 			if(pOrder != NULL)
 			{
+#if defined(MOD_GLOBAL_SUZERAIN)
+				// Only the province may rush its orders. The generic hurry path
+				// has neither review approval nor a provincial reserve check.
+				if (MOD_GLOBAL_SUZERAIN)
+				{
+					const int province = m_pPlayer->GetCityProvince(pLoopCity->GetID());
+					if (province >= 0 && !m_pPlayer->IsCapitalProvince(province)) continue;
+				}
+#endif
 				bool isPurchasable = pLoopCity->IsCanGoldPurchase(pOrder);
 				int prodPercentRemaining = ((pLoopCity->getProductionNeeded() - pLoopCity->getProduction()) * 100) / pLoopCity->getProductionNeeded();
 

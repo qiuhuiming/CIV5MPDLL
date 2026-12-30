@@ -25406,7 +25406,7 @@ int CvDiplomacyAI::GetDiploModifiers(PlayerTypes eToPlayer, std::vector<Opinion>
 		if (eBy != NO_PLAYER
 			&& (m_pPlayer->GetID() == eBy || m_pPlayer->IsVassalOf(eBy)))
 		{
-			int iPenalty = GC.getDefineINT("TIANDAO_MANDATE_TIANFA_DIPLO_PENALTY", false);
+			int iPenalty = GC.getDefineINT("SUZERAIN_MANDATE_TIANFA_DIPLO_PENALTY", false);
 			if (iPenalty > 0)
 			{
 				iValue -= iPenalty;

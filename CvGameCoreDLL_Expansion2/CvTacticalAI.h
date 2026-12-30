@@ -886,6 +886,7 @@ private:
 	void ExecutePillage(CvPlot* pTargetPlot);
 	void ExecutePlunderTradeUnit(CvPlot* pTargetPlot);
 	void ExecuteParadropPillage(CvPlot* pTargetPlot);
+	void TryBarbarianBreakthrough();
 	void ReassembleSPAssault();
 	void ExecuteAttack(CvTacticalTarget* target, CvPlot* pTargetPlot, bool bInflictWhatWeTake=false, bool bMustSurviveAttack=true, bool bBombardOnly=false);
 	void ExecuteRepositionMoves();

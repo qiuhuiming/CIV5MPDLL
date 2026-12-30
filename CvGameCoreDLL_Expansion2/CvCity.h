@@ -1281,6 +1281,10 @@ public:
 	void PurchaseCurrentOrder();
 #endif	
 	void Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectType, YieldTypes ePurchaseYield);
+#if defined(MOD_GLOBAL_SUZERAIN)
+	long long AvailablePurchaseGold() const;
+#endif
+	bool PurchaseWithGold(UnitTypes unit, BuildingTypes building, ProjectTypes project, int province = -1);
 #if defined(MOD_SP_UNIQUE_CITYSTATE)
 	void GrantPurchasedBuildingXP(BuildingTypes eBuildingType);
 #endif

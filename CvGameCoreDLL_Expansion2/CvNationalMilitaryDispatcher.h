@@ -28,7 +28,8 @@ enum ProvinceTaskType
 	PROVINCE_TASK_PLAYER = 4,      // Player direct control (never auto-assigned)
 	PROVINCE_TASK_DEFEND_SEA = 5,  // Naval interception of enemy ships
 	PROVINCE_TASK_ORDER_RAID = 6, // Persistent player-ordered raid
-	PROVINCE_TASK_ORDER_MOVE = 7  // Persistent support, recall or rally
+	PROVINCE_TASK_ORDER_MOVE = 7, // Persistent support, recall or rally
+	PROVINCE_TASK_ORDER_CITY = 8  // Authorized expedition, anchor = city plot
 };
 
 // Military task descriptor
@@ -57,6 +58,8 @@ public:
 
 	// Main entry point - called each turn
 	void DoTurn(void);
+	void DefendCampaignCities();
+	void StageSiegeApproach(std::list<int>& pool);
 
 	// Collect all idle garrison units (no active missions)
 	void CollectIdleGarrison(void);
@@ -108,6 +111,10 @@ private:
 	std::vector<CvUnit*> m_vIdleUnits;
 	std::vector<CvUnit*> m_vIdleShips;
 	std::vector<MilitaryTask> m_vTasks;
+
+	void DispatchTacticalDefense();
+	void DispatchCityMissions();
+	void CollectVisibleThreats(int province, bool naval);
 
 	// Helper: evaluate enemy land threats in a province
 	void EvaluateEnemyThreats(int iProv);

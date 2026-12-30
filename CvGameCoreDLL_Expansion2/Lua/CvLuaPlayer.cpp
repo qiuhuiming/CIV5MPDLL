@@ -22,6 +22,8 @@
 #include "../CvBuildingCityAura.h"
 #include "../CvLaborPower.h"
 #include "../CvPlayerChronicle.h"
+#include "../CvProvinceProductionAI.h"
+#include "../CvCentralTreasury.h"
 #include "../CvPolicySlots.h"
 #include "../CvPlayerFief.h"
 #include "../CvPlayerRelic.h"
@@ -253,8 +255,13 @@ void CvLuaPlayer::RegistStaticFunctions() {
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetProvinceAutonomy);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lSetProvinceAutonomy);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lIsCapitalProvince);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lIsProvincePlanningEnabled);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lIsCapitalProductionDelegated);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lSetCapitalProductionDelegated);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetProvinceWorkPlan);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetNationalStrategy);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lSetNationalStrategy);
+	REGIST_STATIC_FUNCTION(CvLuaPlayer::lApproveProvincePurchase);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetProvinceChronicleCount);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetProvinceChronicleField);
 	REGIST_STATIC_FUNCTION(CvLuaPlayer::lGetProvinceChronicleEventCount);
@@ -1884,8 +1891,14 @@ void CvLuaPlayer::PushMethods(lua_State* L, int t)
 	Method(GetProvinceAutonomy);
 	Method(SetProvinceAutonomy);
 	Method(IsCapitalProvince);
+	Method(IsProvincePlanningEnabled);
+	Method(IsCapitalProductionDelegated);
+	Method(SetCapitalProductionDelegated);
+	Method(GetProvinceWorkPlan);
 	Method(GetNationalStrategy);
 	Method(SetNationalStrategy);
+	Method(GetProvincePurchaseQuote);
+	Method(ApproveProvincePurchase);
 	Method(GetProvinceChronicleCount);
 	Method(GetProvinceChronicleField);
 	Method(GetProvinceChronicleEventCount);
@@ -18092,6 +18105,99 @@ int CvLuaPlayer::lIsCapitalProvince(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+int CvLuaPlayer::lIsProvincePlanningEnabled(lua_State* L)
+{
+	lua_pushboolean(L, GetInstance(L)->IsProvincePlanningEnabled());
+	return 1;
+}
+
+int CvLuaPlayer::lIsCapitalProductionDelegated(lua_State* L)
+{
+	lua_pushboolean(L, GetInstance(L)->IsCapitalProductionDelegated(luaL_checkint(L, 2)));
+	return 1;
+}
+
+int CvLuaPlayer::lSetCapitalProductionDelegated(lua_State* L)
+{
+	CvPlayer* player = GetInstance(L);
+	const int enabled = luaL_checkint(L, 4);
+	const bool changed = (enabled == 0 || enabled == 1) &&
+		player->SetCapitalProductionDelegated(luaL_checkint(L, 2), luaL_checkint(L, 3), enabled != 0);
+	if (changed && enabled) player->AutoFillProvinceProduction();
+	lua_pushboolean(L, changed);
+	return 1;
+}
+
+int CvLuaPlayer::lGetProvinceWorkPlan(lua_State* L)
+{
+	CvPlayer* player = GetInstance(L);
+	const int province = luaL_checkint(L, 2);
+	CvProvinceProductionAI* planner = player->GetProvinceProductionAI();
+	if (!planner || !player->IsProvincePlanningEnabled() || province < 0 || province >= player->GetProvinceCount())
+	{
+		lua_pushnil(L);
+		return 1;
+	}
+	const CvProvinceProductionAI::WorkPlan plan = planner->AssessWork(province);
+	lua_createtable(L, 0, 13);
+	CvCentralTreasury* treasury = player->GetCentralTreasury();
+	if (treasury && treasury->IsCoordinated())
+	{
+		lua_pushinteger(L, treasury->GetProtectedGold()); lua_setfield(L, -2, "protectedGold");
+		lua_pushinteger(L, treasury->GetFundingTarget(province)); lua_setfield(L, -2, "fundingTarget");
+	}
+	if (player->IsProvinceGovernanceEnabled() || player->IsProvinceSiegeEnabled())
+	{
+		const CvProvinceProductionAI::Council state = planner->AssessCouncil(province);
+		if (player->IsProvinceGovernanceEnabled())
+		{
+			lua_pushinteger(L, state.hungry); lua_setfield(L, -2, "hungry");
+			lua_pushinteger(L, state.damaged); lua_setfield(L, -2, "damaged");
+			lua_pushinteger(L, state.occupied); lua_setfield(L, -2, "occupied");
+			lua_pushinteger(L, state.recovery); lua_setfield(L, -2, "recovery");
+			lua_pushinteger(L, state.vacancies); lua_setfield(L, -2, "vacancies");
+			lua_createtable(L, 6, 0);
+			for (int i = 1; i <= 6; ++i)
+			{
+				lua_pushinteger(L, state.priorities[i]);
+				lua_rawseti(L, -2, i);
+			}
+			lua_setfield(L, -2, "ministries");
+			lua_createtable(L, 0, (int)state.cities.size());
+			for (size_t i = 0; i < state.cities.size(); ++i)
+			{
+				lua_pushinteger(L, state.cities[i].second);
+				lua_rawseti(L, -2, state.cities[i].first);
+			}
+			lua_setfield(L, -2, "duties");
+		}
+		if (player->IsProvinceSiegeEnabled())
+		{
+			lua_pushboolean(L, true); lua_setfield(L, -2, "campaign");
+			lua_pushinteger(L, state.guns); lua_setfield(L, -2, "guns");
+			lua_pushinteger(L, state.pendingGuns); lua_setfield(L, -2, "pendingGuns");
+			lua_pushinteger(L, state.gunsNeeded); lua_setfield(L, -2, "gunsNeeded");
+			lua_pushinteger(L, state.gunCity); lua_setfield(L, -2, "gunCity");
+			lua_pushinteger(L, state.gunType); lua_setfield(L, -2, "gunType");
+			lua_pushinteger(L, state.gunBuilding); lua_setfield(L, -2, "gunBuilding");
+		}
+	}
+	lua_pushinteger(L, plan.horizon); lua_setfield(L, -2, "horizon");
+	lua_pushinteger(L, plan.sites); lua_setfield(L, -2, "sites");
+	lua_pushinteger(L, plan.days); lua_setfield(L, -2, "days");
+	lua_pushinteger(L, plan.repairs); lua_setfield(L, -2, "repairs");
+	lua_pushinteger(L, plan.roads); lua_setfield(L, -2, "roads");
+	lua_pushinteger(L, plan.unsafe); lua_setfield(L, -2, "unsafe");
+	lua_pushinteger(L, plan.isolated); lua_setfield(L, -2, "isolated");
+	lua_pushinteger(L, plan.workers); lua_setfield(L, -2, "workers");
+	lua_pushinteger(L, plan.pending); lua_setfield(L, -2, "pending");
+	lua_pushinteger(L, plan.covered); lua_setfield(L, -2, "covered");
+	lua_pushinteger(L, plan.proposed); lua_setfield(L, -2, "proposed");
+	lua_pushinteger(L, plan.firstCity); lua_setfield(L, -2, "firstCity");
+	lua_pushinteger(L, plan.firstArrival); lua_setfield(L, -2, "firstArrival");
+	return 1;
+}
+
 //int GetNationalStrategy();
 int CvLuaPlayer::lGetNationalStrategy(lua_State* L)
 {
@@ -18100,6 +18206,28 @@ int CvLuaPlayer::lGetNationalStrategy(lua_State* L)
 	return 1;
 }
 //------------------------------------------------------------------------------
+// Returns the cost and exact item the player will approve.
+int CvLuaPlayer::lGetProvincePurchaseQuote(lua_State* L)
+{
+	CvPlayer* player = GetInstance(L);
+	int kind = -1, target = -1;
+	const int p = luaL_checkint(L, 2);
+	const int cost = player->GetProvinceAutonomy(p) == 1 ?
+		player->GetProvincePurchaseQuote(p, luaL_checkint(L, 3), kind, target) : 0;
+	lua_pushinteger(L, cost);
+	lua_pushinteger(L, kind);
+	lua_pushinteger(L, target);
+	return 3;
+}
+
+int CvLuaPlayer::lApproveProvincePurchase(lua_State* L)
+{
+	CvPlayer* player = GetInstance(L);
+	lua_pushboolean(L, player->ApproveProvincePurchase(luaL_checkint(L, 2), luaL_checkint(L, 3),
+		luaL_checkint(L, 4), luaL_checkint(L, 5), luaL_checkint(L, 6), luaL_checkint(L, 7)));
+	return 1;
+}
+
 //void SetNationalStrategy(int iStrategy);
 int CvLuaPlayer::lSetNationalStrategy(lua_State* L)
 {
@@ -18417,6 +18545,18 @@ int CvLuaPlayer::lGetProvinceReportField(lua_State* L)
 {
 	CvPlayer* pkPlayer = GetInstance(L);
 	int iProv = lua_tointeger(L, 2);
+	if (lua_gettop(L) == 3 && lua_tointeger(L, 3) == -1 && pkPlayer->IsProvinceGovernanceEnabled())
+	{
+		std::vector<int> fields;
+		pkPlayer->CopyProvinceReports(iProv, fields);
+		lua_createtable(L, (int)fields.size(), 0);
+		for (size_t i = 0; i < fields.size(); ++i)
+		{
+			lua_pushinteger(L, fields[i]);
+			lua_rawseti(L, -2, (int)i + 1);
+		}
+		return 1;
+	}
 	int iIndex = lua_tointeger(L, 3);
 	int iField = lua_tointeger(L, 4);
 	lua_pushinteger(L, pkPlayer->GetProvinceReportField(iProv, iIndex, iField));

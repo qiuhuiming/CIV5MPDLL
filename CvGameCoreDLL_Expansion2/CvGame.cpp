@@ -9610,6 +9610,13 @@ void CvGame::updateMoves()
 
 							pLoopUnit->AutoMission();
 
+#if defined(MOD_GLOBAL_SUZERAIN)
+							// ReadyToMove hides units on persistent province orders.
+							// A completed step can leave moves and an empty queue.
+							// Only the province can continue that order next turn.
+							if (pLoopUnit && pLoopUnit->HasProvinceOrder())
+								continue;
+#endif
 							// Does the unit still have movement points left over?
 							if(player.isHuman() && CvUnitMission::HasCompletedMoveMission(pLoopUnit) && pLoopUnit->canMove() && !pLoopUnit->IsDoingPartialMove() && !pLoopUnit->IsAutomated())
 							{
@@ -9838,6 +9845,12 @@ bool CvGame::testVictory(VictoryTypes eVictory, TeamTypes eTeam, bool* pbEndScor
 	{
 		*pbEndScore = false;
 	}
+
+	// CvPlayer awards these wins explicitly. With no stock objectives, the
+	// generic test would otherwise pass for every team after the turn limit.
+	if (strcmp(pkVictoryInfo->GetType(), "VICTORY_WANGUO_LAICHAO") == 0 ||
+		strcmp(pkVictoryInfo->GetType(), "VICTORY_TIANXIA_GONGZHU") == 0)
+		return false;
 
 	// Can't end the game unless a certain number of turns has already passed (ignore this on Debug Micro Map because it's only for testing)
 	if(getElapsedGameTurns() <= /*10*/ GC.getMIN_GAME_TURNS_ELAPSED_TO_TEST_VICTORY() && (GC.getMap().getWorldSize() != WORLDSIZE_DEBUG))

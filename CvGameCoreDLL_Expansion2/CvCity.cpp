@@ -21172,16 +21172,10 @@ bool CvCity::IsCanPurchase(bool bTestPurchaseCost, bool bTestTrainable, UnitType
 			if(bTestPurchaseCost)
 			{
 				// Trying to buy something when you don't have enough money!
-				long long iAvailableGold = GET_PLAYER(getOwner()).GetTreasury()->GetGold();
 #if defined(MOD_GLOBAL_SUZERAIN)
-				// A province's own treasury can cover its purchases.
-				if (MOD_GLOBAL_SUZERAIN)
-				{
-					CvPlayer& kOwner = GET_PLAYER(getOwner());
-					int iProv = kOwner.GetCityProvince(GetID());
-					if (iProv >= 0 && !kOwner.IsCapitalProvince(iProv))
-						iAvailableGold += kOwner.GetProvinceTreasury(iProv);
-				}
+				const long long iAvailableGold = AvailablePurchaseGold();
+#else
+				const long long iAvailableGold = GET_PLAYER(getOwner()).GetTreasury()->GetGold();
 #endif
 				if(iGoldCost > iAvailableGold)
 					return false;
@@ -21493,117 +21487,112 @@ void CvCity::GrantPurchasedBuildingXP(BuildingTypes eBuildingType)
 
 //	--------------------------------------------------------------------------------
 // purchase something at the city
-void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectType, YieldTypes ePurchaseYield)
-{
-	VALIDATE_OBJECT
-
-	CvPlayer& kPlayer = GET_PLAYER(getOwner());
-
-	switch(ePurchaseYield)
-	{
-	case YIELD_GOLD:
-	{
-		// Can we actually buy this thing?
-		if(!IsCanPurchase(/*bTestPurchaseCost*/ true, /*bTestTrainable*/ true, eUnitType, eBuildingType, eProjectType, YIELD_GOLD))
-			return;
-
-		int iGoldCost = 0;
-		
-		kPlayer.GetTreasury();
-
-		// Unit
-		if(eUnitType != NO_UNIT){
-			iGoldCost = GetPurchaseCost(eUnitType);
-			CvUnitEntry* pGameUnit = GC.getUnitInfo(eUnitType);
-			if(pGameUnit != NULL)
-			{
-				kPlayer.GetTreasury()->LogExpenditure((CvString)pGameUnit->GetText(), iGoldCost, 2);
-			}
-		// Building
-		}else if(eBuildingType != NO_BUILDING){
-			iGoldCost = GetPurchaseCost(eBuildingType);
-			CvBuildingEntry* pGameBuilding = GC.getBuildingInfo(eBuildingType);
-			if(pGameBuilding != NULL)
-			{
-				kPlayer.GetTreasury()->LogExpenditure((CvString)pGameBuilding->GetText(), iGoldCost, 2);
-			}
-		// Project
-		} else if(eProjectType != NO_PROJECT){
-			iGoldCost = GetPurchaseCost(eProjectType);
-			kPlayer.GetTreasury()->LogExpenditure((CvString)GC.getProjectInfo(eProjectType)->GetText(), iGoldCost, 2);
-		}
-
 #if defined(MOD_GLOBAL_SUZERAIN)
-		// Let the province pay first; the national treasury only covers the rest.
-		bool bProvincePaid = false;
-		if (MOD_GLOBAL_SUZERAIN && iGoldCost > 0)
-		{
-			int iProv = kPlayer.GetCityProvince(GetID());
-			if (iProv >= 0 && !kPlayer.IsCapitalProvince(iProv)
-				&& kPlayer.GetProvinceTreasury(iProv) >= iGoldCost
-				&& kPlayer.SpendProvinceTreasury(iProv, iGoldCost))
-			{
-				bProvincePaid = true;
-			}
-		}
-		if (!bProvincePaid)
+long long CvCity::AvailablePurchaseGold() const
+{
+	CvPlayer& owner = GET_PLAYER(getOwner());
+	const long long central = owner.GetTreasury()->GetGold();
+	if (!MOD_GLOBAL_SUZERAIN) return central;
+	const int p = owner.GetCityProvince(GetID());
+	if (p < 0 || owner.IsCapitalProvince(p)) return central;
+	const long long local = owner.GetProvinceTreasury(p);
+	return local > central ? local : central;
+}
 #endif
-		kPlayer.GetTreasury()->ChangeGold(-iGoldCost);
 
-		bool bResult = false;
-		if(CvLaborPower::IsWorker(eUnitType))
+bool CvCity::PurchaseWithGold(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectType, int province)
+{
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+	// Can we actually buy this thing?
+	if(!IsCanPurchase(/*bTestPurchaseCost*/ true, /*bTestTrainable*/ true, eUnitType, eBuildingType, eProjectType, YIELD_GOLD))
+		return false;
+
+	int iGoldCost = 0;
+
+	if (eUnitType != NO_UNIT) iGoldCost = GetPurchaseCost(eUnitType);
+	else if (eBuildingType != NO_BUILDING) iGoldCost = GetPurchaseCost(eBuildingType);
+	else if (eProjectType != NO_PROJECT) iGoldCost = GetPurchaseCost(eProjectType);
+	else return false;
+
+	if (iGoldCost < 0) return false;
+
+	// One payer per purchase. Province automation cannot spend central funds.
+#if defined(MOD_GLOBAL_SUZERAIN)
+	const int local = MOD_GLOBAL_SUZERAIN ? kPlayer.GetCityProvince(GetID()) : -1;
+	const bool useLocal = local >= 0 && !kPlayer.IsCapitalProvince(local) && iGoldCost > 0 &&
+		kPlayer.GetProvinceTreasury(local) >= iGoldCost;
+	if (province >= 0 && (!useLocal || local != province)) return false;
+	if (useLocal)
+	{
+		if (!kPlayer.SpendProvinceTreasury(local, iGoldCost)) return false;
+	}
+	else
+#endif
+	{
+		if (iGoldCost > 0 && kPlayer.GetTreasury()->GetGold() < iGoldCost) return false;
+		kPlayer.GetTreasury()->ChangeGold(-iGoldCost);
+	}
+
+	bool bResult = false;
+	if (CvLaborPower::IsWorker(eUnitType))
+	{
+		bResult = kPlayer.GetLaborPower()->Train(this, true);
+		if (bResult)
 		{
-			kPlayer.GetLaborPower()->Train(this, true);
 			BuildingCityAura::OnCityCompletion(kPlayer, GetID());
 			CleanUpQueue();
 		}
-		else if(eUnitType >= 0)
+	}
+	else if(eUnitType >= 0)
+	{
+		int iResult = CreateUnit(eUnitType, true, false);
+		CvAssertMsg(iResult != FFreeList::INVALID_INDEX, "Unable to create unit");
+		if (iResult != FFreeList::INVALID_INDEX)
 		{
-			int iResult = CreateUnit(eUnitType, true, false);
-			CvAssertMsg(iResult != FFreeList::INVALID_INDEX, "Unable to create unit");
-			if (iResult != FFreeList::INVALID_INDEX)
+			bResult = true;
+			CvUnit* pUnit = kPlayer.getUnit(iResult);
+			if(pUnit->getUnitInfo().GetSpaceshipProject() != NO_PROJECT)
 			{
-				CvUnit* pUnit = kPlayer.getUnit(iResult);
-				if(pUnit->getUnitInfo().GetSpaceshipProject() != NO_PROJECT)
-				{
-					kPlayer.ChangeNumSpaceshipPartPurchased(1);
-				}
-				
-				if (!pUnit->getUnitInfo().CanMoveAfterPurchase() && !kPlayer.IsPlayerMoveAfterCreated())
-				{
-					pUnit->setMoves(0);
-				}
+				kPlayer.ChangeNumSpaceshipPartPurchased(1);
+			}
+
+			if (!pUnit->getUnitInfo().CanMoveAfterPurchase() && !kPlayer.IsPlayerMoveAfterCreated())
+			{
+				pUnit->setMoves(0);
+			}
 
 #if defined(MOD_EVENTS_CITY)
-				if (MOD_EVENTS_CITY) {
-					GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), true, false);
-				} else {
+			if (MOD_EVENTS_CITY) {
+				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), true, false);
+			} else {
 #endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem) 
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(pUnit->GetID());
-					args->Push(true); // bGold
-					args->Push(false); // bFaith/bCulture
+			ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
+			if (pkScriptSystem)
+			{
+				CvLuaArgsHandle args;
+				args->Push(getOwner());
+				args->Push(GetID());
+				args->Push(pUnit->GetID());
+				args->Push(true); // bGold
+				args->Push(false); // bFaith/bCulture
 
-					bool bScriptResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bScriptResult);
-				}
+				bool bScriptResult;
+				LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bScriptResult);
+			}
 #if defined(MOD_EVENTS_CITY)
 			}
 #endif
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
-			}
+			BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
 		}
-		else if(eBuildingType >= 0)
+	}
+	else if(eBuildingType >= 0)
+	{
+		bResult = CreateBuilding(eBuildingType);
+		if (bResult)
 		{
-			bResult = CreateBuilding(eBuildingType);
 
 #if defined(MOD_SP_UNIQUE_CITYSTATE)
-			if (MOD_SP_UNIQUE_CITYSTATE && bResult)
+			if (MOD_SP_UNIQUE_CITYSTATE)
 			{
 				GrantPurchasedBuildingXP(eBuildingType);
 			}
@@ -21630,16 +21619,19 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 #if defined(MOD_EVENTS_CITY)
 			}
 #endif
-				PlayerChronicle::OnBuildingConstructed(GET_PLAYER(getOwner()), *this, eBuildingType);
-				BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+			PlayerChronicle::OnBuildingConstructed(GET_PLAYER(getOwner()), *this, eBuildingType);
+			BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
 
 			CleanUpQueue(); // cleans out items from the queue that may be invalidated by the recent construction
-			CvAssertMsg(bResult, "Unable to create building");
 		}
-		else if(eProjectType >= 0)
+		CvAssertMsg(bResult, "Unable to create building");
+	}
+	else if(eProjectType >= 0)
+	{
+		bResult = CreateProject(eProjectType);
+		CvAssertMsg(bResult, "Unable to create project");
+		if (bResult)
 		{
-			bResult = CreateProject(eProjectType);
-			CvAssertMsg(bResult, "Unable to create project");
 
 #if defined(MOD_EVENTS_CITY)
 			if (MOD_EVENTS_CITY) {
@@ -21647,7 +21639,7 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 			} else {
 #endif
 			ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-			if (pkScriptSystem) 
+			if (pkScriptSystem)
 			{
 				CvLuaArgsHandle args;
 				args->Push(getOwner());
@@ -21662,8 +21654,38 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 #if defined(MOD_EVENTS_CITY)
 			}
 #endif
-				PlayerChronicle::OnProjectCompleted(GET_PLAYER(getOwner()), *this, eProjectType);
+			PlayerChronicle::OnProjectCompleted(GET_PLAYER(getOwner()), *this, eProjectType);
 		}
+	}
+	if (!bResult)
+	{
+#if defined(MOD_GLOBAL_SUZERAIN)
+		if (useLocal) kPlayer.ChangeProvinceTreasury(local, iGoldCost);
+		else
+#endif
+			kPlayer.GetTreasury()->ChangeGold(iGoldCost);
+		return false;
+	}
+	if (eUnitType != NO_UNIT)
+		kPlayer.GetTreasury()->LogExpenditure((CvString)GC.getUnitInfo(eUnitType)->GetText(), iGoldCost, 2);
+	else if (eBuildingType != NO_BUILDING)
+		kPlayer.GetTreasury()->LogExpenditure((CvString)GC.getBuildingInfo(eBuildingType)->GetText(), iGoldCost, 2);
+	else
+		kPlayer.GetTreasury()->LogExpenditure((CvString)GC.getProjectInfo(eProjectType)->GetText(), iGoldCost, 2);
+	return true;
+}
+
+void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectTypes eProjectType, YieldTypes ePurchaseYield)
+{
+	VALIDATE_OBJECT
+
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+
+	switch(ePurchaseYield)
+	{
+	case YIELD_GOLD:
+	{
+		PurchaseWithGold(eUnitType, eBuildingType, eProjectType);
 	}
 	break;
 	case YIELD_FAITH:

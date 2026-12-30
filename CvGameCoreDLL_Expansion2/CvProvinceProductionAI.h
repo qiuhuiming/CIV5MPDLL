@@ -38,12 +38,31 @@ public:
 
 	// Main entry point - choose what this city should produce
 	void ChooseProduction(int iProv, CvCity* pCity);
+	// Derived each time, never part of a save or a sync archive.
+	struct WorkPlan
+	{
+		int horizon, sites, days, repairs, roads, unsafe, isolated;
+		int workers, pending, covered, proposed, firstCity, firstArrival;
+	};
+	struct Council
+	{
+		int hungry, damaged, occupied, recovery, vacancies;
+		int guns, pendingGuns, gunsNeeded, gunCity, gunType, gunBuilding;
+		int priorities[7];
+		std::vector<std::pair<int,int> > cities;
+	};
+	Council AssessCouncil(int province, bool production = true);
+	CvCity* OrderCity(int province, int kind, int target);
+	void PlanProduction(int province, bool buy, bool refill = false);
+#if defined(MOD_GLOBAL_SUZERAIN)
+	void PlanWarTrade(bool afterCities);
+#endif
+	WorkPlan AssessWork(int province, std::vector<int>* recruits = NULL);
+	bool NeedWorkers(int iProv, CvCity* pCity);
+	static int CountTraining(CvPlayer* player, int province, bool workers);
 
 private:
 	CvPlayer* m_pPlayer;
-
-	// Helper: does province need more workers?
-	bool NeedWorkers(int iProv, CvCity* pCity);
 
 	// Helper: does province need more garrison units?
 	bool NeedGarrison(int iProv, CvCity* pCity);

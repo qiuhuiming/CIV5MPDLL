@@ -3786,6 +3786,29 @@ bool CvMilitaryAI::PlansBarbarianSieges()
 	return GC.getBARBARIAN_SIEGES() > 0 && CvBarbarianTribes::IsEnabled();
 }
 
+/// Opt in only for an eligible computer realm fighting raging tribes.
+bool CvMilitaryAI::UsesTribeCampaign() const
+{
+#if defined(MOD_GLOBAL_SUZERAIN)
+	return m_pPlayer && !m_pPlayer->isHuman() && m_pPlayer->IsProvinceSiegeEnabled() &&
+		!GC.getGame().isOption(GAMEOPTION_NO_BARBARIANS) &&
+		GC.getGame().isOption(GAMEOPTION_RAGING_BARBARIANS) && PlansBarbarianSieges();
+#else
+	return false;
+#endif
+}
+
+// Apply the same priorities to the planning pass and to actual recruitment.
+// A ranged slot can also accept an archer; favor a real battery at comparable power.
+int CvMilitaryAI::TribeRecruitScore(const CvUnit& unit) const
+{
+	const int power = unit.GetPower();
+	if (!UsesTribeCampaign() || unit.getDomainType() != DOMAIN_LAND) return power;
+	const bool battery = unit.IsCanAttackRanged() && (unit.getUnitInfo().GetDefaultUnitAIType() == UNITAI_CITY_BOMBARD ||
+		unit.IsCityAttackOnly() || unit.cityAttackModifier() >= 50);
+	return battery ? power + power / 2 : power;
+}
+
 static const int SP_CITY_GUARD_RADIUS = 3;
 
 /// Is this unit close enough to one of our cities to defend it?
@@ -3880,6 +3903,8 @@ CvAIOperation* CvMilitaryAI::FindWarOperation(AIOperationTypes eType)
 /// the last troops at home. While we are at war, those who are out in the field have other things to do. Ships are always free
 bool CvMilitaryAI::IsFreeForBarbarianSiege(const CvUnit& kUnit, const CvPlot* pMusterPlot, const std::vector<int>& viCityGuards, int iSpareLandUnits) const
 {
+	if (UsesTribeCampaign() && (kUnit.HasProvinceOrder() || kUnit.GetProvinceLevy() >= 0 ||
+		kUnit.isDelayedDeath() || kUnit.isCargo() || kUnit.isEmbarked())) return false;
 	if(kUnit.getDomainType() != DOMAIN_LAND)
 	{
 		return true;
@@ -4004,7 +4029,7 @@ bool CvMilitaryAI::FindBarbarianSiegeForce(MultiunitFormationTypes eFormation, c
 				const UnitAITypes eType = (UnitAITypes)((iType == 0) ? kSlot.m_primaryUnitType : kSlot.m_secondaryUnitType);
 				for(std::vector<const CvUnit*>::iterator it = vpUnits.begin(); it != vpUnits.end(); ++it)
 				{
-					if((*it)->getUnitInfo().GetUnitAIType(eType) && (iSpare > 0 || !IsAtHome(**it)) && (itFound == vpUnits.end() || (*it)->GetPower() > (*itFound)->GetPower()))
+					if((*it)->getUnitInfo().GetUnitAIType(eType) && (iSpare > 0 || !IsAtHome(**it)) && (itFound == vpUnits.end() || TribeRecruitScore(**it) > TribeRecruitScore(**itFound)))
 					{
 						itFound = it;
 					}
@@ -4082,6 +4107,7 @@ int CvMilitaryAI::GetBarbarianDefense(const CvCity& kCity) const
 		iRoot++;
 	}
 	const bool bVisible = kCity.plot()->isVisible(eTeam);
+	const bool campaign = bVisible && UsesTribeCampaign();
 	const __int64 iHitPoints = max(0, kCity.GetMaxHitPoints() - (bVisible ? kCity.getDamage() : 0));	// its wounds are only known while we see it
 	__int64 iPower = iStrength * iRoot * iHitPoints / (1000 * GC.getMAX_HIT_POINTS());
 
@@ -4095,7 +4121,12 @@ int CvMilitaryAI::GetBarbarianDefense(const CvCity& kCity) const
 		{
 			continue;
 		}
-		iPower += (__int64)pLoopUnit->GetPower() * (100 + CvBarbarianTribes::GetCombatModifier(*pLoopUnit, m_pPlayer->GetID())) * pLoopUnit->GetMaxHitPoints() / (100 * GC.getMAX_HIT_POINTS());
+		// Nearby guards count in full. Discount troops beyond their
+		// immediate reach, especially slow troops in the outer ring.
+		const int reach = campaign ? max(1, pLoopUnit->baseMoves()) + (pLoopUnit->IsCanAttackRanged() ? pLoopUnit->GetRange() : 0) : 0;
+		const int weight = campaign && iDistance > max(2, reach) ? max(40, 100 - 20 * (iDistance - reach)) : 100;
+		const __int64 defender = (__int64)pLoopUnit->GetPower() * (100 + CvBarbarianTribes::GetCombatModifier(*pLoopUnit, m_pPlayer->GetID())) * pLoopUnit->GetMaxHitPoints() / (100 * GC.getMAX_HIT_POINTS());
+		iPower += defender * weight / 100;
 		iGuards++;
 	}
 

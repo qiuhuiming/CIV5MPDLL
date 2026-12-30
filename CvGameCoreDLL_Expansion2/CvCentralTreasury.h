@@ -27,6 +27,10 @@ public:
 
 	// Main entry point - called each turn
 	void DoTurn(void);
+	bool IsCoordinated() const;
+	int GetProtectedGold() const;
+	int GetFundingTarget(int province) const;
+	void SettleProvinces(const std::vector<int>& retention);
 
 private:
 	CvPlayer* m_pPlayer;

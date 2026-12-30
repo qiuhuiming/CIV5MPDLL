@@ -239,6 +239,8 @@ public:
 	// Planned sieges of barbarian cities
 	static bool PlansBarbarianSieges();
 	bool IsNeededAtHome();
+	bool UsesTribeCampaign() const;
+	int TribeRecruitScore(const CvUnit& unit) const;
 	bool IsAtHome(const CvUnit& kUnit) const;
 	std::vector<int> GetCityGuards(bool bFieldArmy = false) const;
 	CvAIOperation* GetBarbarianSiege();

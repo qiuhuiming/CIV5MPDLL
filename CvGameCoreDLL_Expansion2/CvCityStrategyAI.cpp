@@ -6,6 +6,9 @@
 	All rights reserved. 
 	------------------------------------------------------------------------------------------------------- */
 #include "CvGameCoreDLLPCH.h"
+#if defined(MOD_GLOBAL_SUZERAIN)
+#include "CvProvinceProductionAI.h"
+#endif
 #include "CvBarbarianTribes.h"
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
@@ -1190,6 +1193,19 @@ void CvCityStrategyAI::ChooseProduction(bool bUseAsyncRandom, BuildingTypes eIgn
 				iTempWeight = m_pUnitProductionAI->GetWeight((UnitTypes)iUnitLoop);
 
 				CvUnitEntry* pkUnitEntry = GC.getUnitInfo((UnitTypes)iUnitLoop);
+#if defined(MOD_GLOBAL_SUZERAIN)
+				// A generic fallback must not reopen a filled provincial vacancy.
+				if (MOD_GLOBAL_SUZERAIN && pkUnitEntry && pkUnitEntry->GetDefaultUnitAIType() == UNITAI_WORKER
+					&& GC.getDefineINT("SUZERAIN_AUTO_FILL_PRODUCTION", false) > 0
+					&& (GC.getDefineINT("SUZERAIN_PROVINCE_WORKERS_PER_CITY", false) > 0 || GET_PLAYER(m_pCity->getOwner()).IsProvincePlanningEnabled()))
+				{
+					CvPlayer& owner = GET_PLAYER(m_pCity->getOwner());
+					const int province = owner.GetCityProvince(m_pCity->GetID());
+					CvProvinceProductionAI* planner = owner.GetProvinceProductionAI();
+					if (province >= 0 && planner && owner.CanPlanProvinceCity(province, m_pCity) &&
+						(owner.IsProvincePlanningEnabled() || !planner->NeedWorkers(province, m_pCity))) continue;
+				}
+#endif
 				if(pkUnitEntry && pkUnitEntry->GetDefaultUnitAIType() == UNITAI_SETTLE)
 				{
 					if(bEnoughSettlers)

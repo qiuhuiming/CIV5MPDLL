@@ -10,6 +10,7 @@
 #include "CvGlobals.h"
 #include "CvGameCoreUtils.h"
 #include "CvCityAI.h"
+#include "CvProvinceProductionAI.h"
 #include "CvPlot.h"
 #include "CvArea.h"
 #include "CvPlayerAI.h"
@@ -85,6 +86,34 @@ void CvCityAI::AI_chooseProduction(bool bInterruptWonders)
 {
 	VALIDATE_OBJECT
 	CvPlayerAI& kOwner = GET_PLAYER(getOwner());
+#if defined(MOD_GLOBAL_SUZERAIN)
+	// The normal city AI can run before the province turn when an order ends.
+	if (MOD_GLOBAL_SUZERAIN && getOrderQueueLength() == 0)
+	{
+		const int province = kOwner.GetCityProvince(GetID());
+		if (province >= 0 && kOwner.CanPlanProvinceCity(province, this) && kOwner.GetProvinceQueueCount(province) > 0)
+		{
+			kOwner.DoProvinceQueueTurn();
+			if (getOrderQueueLength() > 0) return;
+		}
+		// A completed AI queue may be refilled before the provincial turn.
+		// Only claim this city's worker slot. Never recurse into city AI.
+		if (!kOwner.isHuman() && kOwner.IsProvincePlanningEnabled() && kOwner.CanPlanProvinceCity(province, this) &&
+			GC.getDefineINT("SUZERAIN_AUTO_FILL_PRODUCTION", false) > 0 && kOwner.GetProvinceProductionAI())
+		{
+			std::vector<int> recruits;
+			kOwner.GetProvinceProductionAI()->AssessWork(province, &recruits);
+			if (std::find(recruits.begin(), recruits.end(), GetID()) != recruits.end())
+			{
+				const UnitClassTypes type = (UnitClassTypes)GC.getInfoTypeForString("UNITCLASS_WORKER", true);
+				const UnitTypes worker = type == NO_UNITCLASS ? NO_UNIT : kOwner.GetCivUnit(type);
+				if (worker != NO_UNIT && canTrain(worker))
+					pushOrder(ORDER_TRAIN, worker, -1, false, false, false);
+				if (getOrderQueueLength() > 0) return;
+			}
+		}
+	}
+#endif
 	CvCitySpecializationAI* pSpecializationAI = kOwner.GetCitySpecializationAI();
 	bool bBuildWonder = false;
 
