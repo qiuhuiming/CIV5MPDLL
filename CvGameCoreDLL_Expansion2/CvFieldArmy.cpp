@@ -5,6 +5,7 @@
 #include "CvNotifications.h"
 #include "CvTypes.h"
 #include "CvUnitMovement.h"
+#include "SPFieldDefense.h"
 #include <map>
 #include <set>
 
@@ -396,12 +397,164 @@ static int GetCityRange(const CvCity& kCity)
 }
 
 //	--------------------------------------------------------------------------------
-/// Project from base strengths and the city banner. The combat previews also inspect garrisons,
-/// production and nearby units. Only the actual attack gets all those modifiers.
-static int BaseStrength(const CvUnit& kUnit, bool bShot = false, bool bCity = false)
+/// Project a city attack from the unit's city modifier and the city banner.
+static int CityAttackStrength(const CvUnit& kUnit, bool bShot)
 {
 	const int iBase = bShot ? kUnit.GetBaseRangedCombatStrength() : kUnit.GetOwnBaseCombatStrength();
-	return max(1, iBase * (100 + (bCity ? kUnit.cityAttackModifier() : 0)));
+	return max(1, iBase * (100 + kUnit.cityAttackModifier()));
+}
+
+//	--------------------------------------------------------------------------------
+/// The public wound penalty to strength is separate from the damage roll.
+static int UnitModifier(const CvUnit& kUnit)
+{
+	int iMod = kUnit.getExtraCombatPercent();
+	if(kUnit.getDamage() > 0)
+	{
+		const int iWound = kUnit.getDamage() * GC.getWOUNDED_DAMAGE_MULTIPLIER() / max(1, kUnit.GetMaxHitPoints());
+#if defined(MOD_ROG_CORE)
+		if(kUnit.IsStrongerDamaged())
+			return iMod + iWound;
+		if(kUnit.IsFightWellDamaged())
+			return iMod;
+#endif
+		iMod -= iWound;
+	}
+	return iMod;
+}
+
+//	--------------------------------------------------------------------------------
+/// Only the two visible units' own modifiers. The full combat previews can consult
+/// unseen aura sources, player policies, combat formulas and units in the fog.
+static int MatchupModifier(const CvUnit& kUnit, const CvUnit& kOther, bool bAttacking, bool bRangedStrength)
+{
+	const UnitClassTypes eClass = kOther.getUnitClassType();
+	const DomainTypes eDomain = kOther.getDomainType();
+	int iMod = kUnit.getUnitClassModifier(eClass) + kUnit.domainModifier(eDomain);
+	if(kOther.getUnitCombatType() != NO_UNITCOMBAT)
+		iMod += kUnit.unitCombatModifier(kOther.getUnitCombatType());
+	if(bAttacking)
+	{
+		iMod += kUnit.unitClassAttackModifier(eClass) + kUnit.domainAttack(eDomain);
+		if(kOther.getDamage() > 0)
+			iMod += kUnit.attackWoundedModifier();
+	}
+	else
+		iMod += kUnit.unitClassDefenseModifier(eClass) + kUnit.domainDefense(eDomain);
+	if(kOther.getDamage() > 0)
+		iMod += kUnit.getExtraWoundedMod();
+	if(bRangedStrength)
+		iMod += kUnit.GetRangeSuppressModifier(&kOther);
+#if defined(MOD_API_PROMOTION_TO_PROMOTION_MODIFIERS)
+	if(MOD_API_PROMOTION_TO_PROMOTION_MODIFIERS)
+	{
+		iMod += kUnit.otherPromotionModifierByUnit(&kOther);
+		iMod += bAttacking ? kUnit.otherPromotionAttackModifierByUnit(&kOther) : kUnit.otherPromotionDefenseModifierByUnit(&kOther);
+	}
+#endif
+	return iMod;
+}
+
+//	--------------------------------------------------------------------------------
+/// GetNumEnemyUnitsAdjacent counts even concealed units. Count just the ones
+/// this army can see, excluding the unit whose flank bonus we are computing.
+static int VisibleFlank(const CvUnit& kUnit, const CvUnit& kOther, const CvPlot& kCenter, bool bShot, const CvUnit* pFalling)
+{
+	const int iPerUnit = bShot ? GC.getBONUS_PER_ADJACENT_FRIEND_RANGED() + kUnit.GetRangedFlankAttackModifier()
+	    : GC.getBONUS_PER_ADJACENT_FRIEND();
+	if(!iPerUnit)
+		return 0;
+	int iCount = 0;
+	for(int i = 0; i < NUM_DIRECTION_TYPES; ++i)
+	{
+		const CvPlot* pPlot = plotDirection(kCenter.getX(), kCenter.getY(), (DirectionTypes)i);
+		if(!pPlot || !SeesPlot(*pPlot))
+			continue;
+		for(int j = 0; j < pPlot->getNumUnits(); ++j)
+		{
+			const CvUnit* pFriend = pPlot->getUnitByIndex(j);
+			if(pFriend && pFriend != &kUnit && pFriend != pFalling && Sees(*pFriend) && !pFriend->isDelayedDeath() && !pFriend->isEmbarked()
+			    && pFriend->IsCombatUnit() && pFriend->getDomainType() == kOther.getDomainType()
+			    && GET_TEAM(pFriend->getTeam()).isAtWar(kOther.getTeam()))
+				++iCount;
+		}
+	}
+	const int iPercent = bShot ? kUnit.GetRangedFlankAttackModifierPercent() : kUnit.GetFlankAttackModifier();
+	return iCount * iPerUnit * (100 + max(0, iPercent)) / 100;
+}
+
+//	--------------------------------------------------------------------------------
+static int ProjectedAttack(const CvUnit& kUnit, const CvUnit& kDefender, const CvPlot& kTarget, bool bShot, const CvUnit* pFalling = NULL)
+{
+	int iMod = UnitModifier(kUnit) + kUnit.getAttackModifier() + MatchupModifier(kUnit, kDefender, true, bShot);
+	if(bShot)
+		iMod += kUnit.GetRangedAttackModifier();
+#if defined(MOD_PROMOTION_NEW_EFFECT_FOR_SP)
+	else
+		iMod += kUnit.GetMeleeAttackModifier();
+#endif
+	if(SeesPlot(kTarget))
+	{
+		if(kDefender.atPlot(kTarget) && kDefender.getFortifyTurns() > 0)
+			iMod += kUnit.attackFortifiedModifier();
+		if(kTarget.isOpenGround())
+			iMod += kUnit.openAttackModifier() + (bShot ? kUnit.openRangedAttackModifier() : 0);
+		if(kTarget.isRoughGround())
+			iMod += kUnit.roughAttackModifier() + (bShot ? kUnit.roughRangedAttackModifier() : 0);
+		if(kTarget.isHills())
+			iMod += kUnit.hillsAttackModifier();
+		iMod += VisibleFlank(kUnit, kDefender, kTarget, bShot, pFalling);
+		// A unit that has to move first has no known crossing yet.
+		if(!bShot && DistanceTo(kUnit, kTarget) == 1)
+		{
+			if(!kUnit.isRiverCrossingNoPenalty() && kUnit.plot()->isRiverCrossing(directionXY(kUnit.plot(), &kTarget)))
+				iMod += GC.getRIVER_ATTACK_MODIFIER();
+			if(!kUnit.isAmphib() && kUnit.getDomainType() == DOMAIN_LAND && kUnit.plot()->isWater() && !kTarget.isWater())
+				iMod += GC.getAMPHIB_ATTACK_MODIFIER();
+		}
+	}
+	return SPFieldDefense::Strength(bShot ? kUnit.GetBaseRangedCombatStrength() : kUnit.GetOwnBaseCombatStrength(), iMod);
+}
+
+//	--------------------------------------------------------------------------------
+/// The defender might be considering a move to kPlot. No fortification follows it there.
+static int ProjectedDefense(const CvUnit& kUnit, const CvPlot& kPlot, const CvUnit* pAttacker, bool bShot, const CvUnit* pFalling = NULL)
+{
+	if(kPlot.isWater() && !IsShip(kUnit) && (kUnit.isEmbarked() || !kUnit.atPlot(kPlot)))
+		return max(1, kUnit.GetEmbarkedUnitDefense());
+	const int iRanged = bShot ? kUnit.GetBaseRangedCombatStrength() : 0;
+	const bool bRanged = SPFieldDefense::UseRanged(bShot, IsShip(kUnit), kUnit.isRangedSupportFire(), iRanged);
+	int iMod = UnitModifier(kUnit) + kUnit.GetOwnDefenseModifier();
+	if(pAttacker)
+	{
+		iMod += MatchupModifier(kUnit, *pAttacker, false, bRanged);
+		if(!bShot && DistanceTo(*pAttacker, kPlot) == 1)
+			iMod += VisibleFlank(kUnit, *pAttacker, *pAttacker->plot(), false, pFalling);
+	}
+	// A city shot has no attacking unit for ranged-vs-ranged modifiers.
+	if(bShot && (!bRanged || pAttacker))
+		iMod += kUnit.rangedDefenseModifier();
+#if defined(MOD_ROG_CORE)
+	if(!bShot)
+		iMod += kUnit.getMeleeDefenseModifier();
+#endif
+	if(SeesPlot(kPlot))
+	{
+		const int iTerrain = kPlot.defenseModifier(kUnit.getTeam(), false);
+		if(!kUnit.noDefensiveBonus() || iTerrain < 0)
+			iMod += iTerrain;
+		if(kPlot.isOpenGround())
+			iMod += kUnit.openDefenseModifier();
+		if(kPlot.isRoughGround())
+			iMod += kUnit.roughDefenseModifier();
+		if(kPlot.isHills())
+			iMod += kUnit.hillsDefenseModifier();
+		if(kUnit.atPlot(kPlot) && !kUnit.isRangedSupportFire())
+			iMod += kUnit.getFortifyTurns() * GC.getFORTIFY_MODIFIER_PER_TURN();
+	}
+	const int iPercent = bRanged ? GC.getRANGE_ATTACK_RANGED_DEFENDER_MOD()
+	    : (pAttacker && IsShip(*pAttacker) && IsShip(kUnit) ? GC.getNAVAL_COMBAT_DEFENDER_STRENGTH_MULTIPLIER() : 100);
+	return SPFieldDefense::Strength(bRanged ? iRanged : kUnit.GetOwnBaseCombatStrength(), iMod, iPercent);
 }
 
 //	--------------------------------------------------------------------------------
@@ -422,7 +575,6 @@ static bool IsDeadly(const CvUnit& kUnit, const CvPlot& kPlot, int iHitPoints, c
 	if(KnownCity(kPlot))
 		return false;
 	const bool bEstimate = !Rules().bGoesAnywhere;
-	const int iBase = bEstimate ? (kPlot.isWater() && !IsShip(kUnit) ? max(1, kUnit.GetEmbarkedUnitDefense()) : BaseStrength(kUnit)) : 0;
 	int iDamage = 0;
 	int iPlaces = 0;
 	std::vector<int> viBlows;
@@ -436,27 +588,31 @@ static bool IsDeadly(const CvUnit& kUnit, const CvPlot& kPlot, int iHitPoints, c
 		const int iDistance = GetDistance(kPlot, kFrom);
 		const CvCity* pCity = kFrom.getPlotCity();
 		if(pCity != NULL && Owner().KnowsCity(*pCity) && GET_TEAM(Team()).isAtWar(pCity->getTeam()) && iDistance <= GetCityRange(*pCity))
-			iDamage += bEstimate ? ExpectedShot(kUnit, max(1, pCity->getStrengthValue() * GC.getCITY_RANGED_ATTACK_STRENGTH_MULTIPLIER() / 100), iBase, 0)
+			iDamage += bEstimate ? ExpectedShot(kUnit, max(1, pCity->getStrengthValue() * GC.getCITY_RANGED_ATTACK_STRENGTH_MULTIPLIER() / 100),
+			    ProjectedDefense(kUnit, kPlot, NULL, true), 0)
 			    : pCity->rangeCombatDamage(&kUnit, NULL, false);
 		if(iDistance == 1 && kFrom.isWater() == kPlot.isWater() && !kFrom.isImpassable() && !kFrom.isMountain() && ((bEstimate && !SeesPlot(kFrom)) || kFrom.getNumDefenders(Player()) == 0))
 			iPlaces += KnownLimit(kFrom);
 		for(int iUnit = 0; kFrom.isVisible(Team()) && iUnit < kFrom.getNumUnits(); iUnit++)
 		{
 			const CvUnit* pEnemy = kFrom.getUnitByIndex(iUnit);
-			if(pEnemy == pFalling || !IsDangerous(pEnemy))
+			if(pEnemy == pFalling || !IsDangerous(pEnemy) || (bEstimate && (pEnemy->IsCityAttackOnly() || pEnemy->isCargo())))
 				continue;
 			const int iMoves = (pEnemy->maxMoves() + GC.getMOVE_DENOMINATOR() - 1) / GC.getMOVE_DENOMINATOR();
 			if(pEnemy->IsCanAttackRanged())
 			{
 				const int iSteps = max(0, iMoves - (pEnemy->isMustSetUpToRangedAttack() ? 2 : 1));
 				if(iDistance <= pEnemy->GetRange() + iSteps)
-					iDamage += bEstimate ? ExpectedShot(kUnit, BaseStrength(*pEnemy, true), iBase, pEnemy->getDamage()) : pEnemy->GetRangeCombatDamage(&kUnit, NULL, false);
+					iDamage += bEstimate ? ExpectedShot(kUnit, ProjectedAttack(*pEnemy, kUnit, kPlot, true, pFalling),
+					    ProjectedDefense(kUnit, kPlot, pEnemy, true, pFalling), pEnemy->getDamage()) : pEnemy->GetRangeCombatDamage(&kUnit, NULL, false);
 			}
 			else if(IsShip(*pEnemy) == kPlot.isWater() && iDistance <= iMoves)
 			{
 				if(bEstimate)
 				{
-					viBlows.push_back(kUnit.getCombatDamage(BaseStrength(*pEnemy), iBase, pEnemy->getDamage(), false, false, false));
+					if(pEnemy->IsCanAttackWithMove())
+						viBlows.push_back(kUnit.getCombatDamage(ProjectedAttack(*pEnemy, kUnit, kPlot, false, pFalling),
+						    ProjectedDefense(kUnit, kPlot, pEnemy, false, pFalling), pEnemy->getDamage(), false, false, false));
 					continue;
 				}
 				const bool bEmbarked = kPlot.isWater() && !IsShip(kUnit);
@@ -1223,7 +1379,7 @@ static int BlowOn(const CvUnit& kUnit, const CvCity& kCity, int* piTaken = NULL)
 {
 	if(!kUnit.IsCanAttackWithMove() || kUnit.isEmbarked())
 		return 0;
-	const int iAttack = Rules().bGoesAnywhere ? max(1, kUnit.GetMaxAttackStrength(kUnit.plot(), kCity.plot(), NULL)) : BaseStrength(kUnit, false, true);
+	const int iAttack = Rules().bGoesAnywhere ? max(1, kUnit.GetMaxAttackStrength(kUnit.plot(), kCity.plot(), NULL)) : CityAttackStrength(kUnit, false);
 	const int iDefense = max(1, kCity.getStrengthValue());
 	if(piTaken != NULL)
 		*piTaken = kUnit.getCombatDamage(iDefense, iAttack, Owner().GetKnownDamage(kCity), false, true, false);
@@ -1237,7 +1393,7 @@ static int ShotAt(const CvUnit& kUnit, CvCity& kCity)
 	if(!kUnit.IsCanAttackRanged() || kUnit.isEmbarked())
 		return 0;
 	return Rules().bGoesAnywhere ? kUnit.GetRangeCombatDamage(NULL, &kCity, false)
-	    : ExpectedShot(kUnit, BaseStrength(kUnit, true, true), max(1, kCity.getStrengthValue()), kUnit.getDamage());
+	    : ExpectedShot(kUnit, CityAttackStrength(kUnit, true), max(1, kCity.getStrengthValue()), kUnit.getDamage());
 }
 
 //	--------------------------------------------------------------------------------
@@ -1826,18 +1982,43 @@ struct Chance
 };
 
 //	--------------------------------------------------------------------------------
+/// isBetterDefenderThan compares melee defense against this attacker even for
+/// a ranged mission. The biggest gun is often behind a guard.
+static int DefenseRank(const CvUnit& kDefender, const CvUnit& kAttacker, const CvPlot& kPlot)
+{
+	const int iDefense = ProjectedDefense(kDefender, kPlot, &kAttacker, false);
+	return ::isWorldUnitClass(kDefender.getUnitClassType()) ? iDefense / 2 : iDefense;
+}
+
+//	--------------------------------------------------------------------------------
 /// Choose a visible opponent without asking the combat resolver to rank hidden defenders.
 static const CvUnit* SeenDefender(const CvUnit& kUnit, const CvPlot& kPlot)
 {
 	if(Rules().bGoesAnywhere)
 		return kPlot.getBestDefender(NO_PLAYER, Player(), &kUnit, true).pointer();
+	if(!SeesPlot(kPlot))
+		return NULL;
 	const CvUnit* pBest = NULL;
+	int iBest = -1;
 	for(int i = 0; i < kPlot.getNumUnits(); i++)
 	{
 		const CvUnit* pOther = kPlot.getUnitByIndex(i);
-		if(pOther != NULL && Sees(*pOther) && GET_TEAM(Team()).isAtWar(pOther->getTeam()) && pOther->IsCombatUnit() && !pOther->isDelayedDeath()
-		    && (pBest == NULL || StrengthOf(*pOther) > StrengthOf(*pBest)))
+		if(!pOther || !Sees(*pOther) || !GET_TEAM(Team()).isAtWar(pOther->getTeam()) || !pOther->IsCombatUnit()
+		    || pOther->isDelayedDeath() || pOther->isCargo() || !kPlot.isValidDomainForAction(*pOther))
+			continue;
+		if(!pBest)
+		{
 			pBest = pOther;
+			continue;
+		}
+		if(iBest < 0)
+			iBest = DefenseRank(*pBest, kUnit, kPlot);
+		const int iDefense = DefenseRank(*pOther, kUnit, kPlot);
+		if(SPFieldDefense::Prefer(iDefense, pOther->isEmbarked(), iBest, pBest->isEmbarked()))
+		{
+			pBest = pOther;
+			iBest = iDefense;
+		}
 	}
 	return pBest;
 }
@@ -1898,6 +2079,8 @@ bool Strike(CvUnit* pUnit, const Reach& kReach, const CvPlot& kPlace, int iRange
 				vChances.push_back(kCatch);
 			continue;
 		}
+		if(!Rules().bGoesAnywhere && pUnit->IsCityAttackOnly())
+			continue;
 		for(int iShot = 0; bFight && iShot <= 1; iShot++)
 		{
 			int iDealt = 0;
@@ -1907,14 +2090,17 @@ bool Strike(CvUnit* pUnit, const Reach& kReach, const CvPlot& kPlace, int iRange
 				if(!pUnit->IsCanAttackRanged() || !(Rules().bGoesAnywhere ? pUnit->canRangeStrikeAt(pPlot->getX(), pPlot->getY()) : InRange(*pUnit, *pPlot)))
 					continue;
 				iDealt = Rules().bGoesAnywhere ? pUnit->GetRangeCombatDamage(pDefender, NULL, false)
-				    : ExpectedShot(*pUnit, BaseStrength(*pUnit, true), BaseStrength(*pDefender), pUnit->getDamage());
+				    : ExpectedShot(*pUnit, ProjectedAttack(*pUnit, *pDefender, *pPlot, true),
+				        ProjectedDefense(*pDefender, *pPlot, pUnit, true), pUnit->getDamage());
 			}
 			else
 			{
 				if(!bBlow || !pUnit->IsCanAttackWithMove())
 					continue;
-				const int iAttack = Rules().bGoesAnywhere ? max(1, pUnit->GetMaxAttackStrength(pUnit->plot(), pPlot, pDefender)) : BaseStrength(*pUnit);
-				const int iDefense = Rules().bGoesAnywhere ? max(1, pDefender->GetMaxDefenseStrength(pPlot, pUnit)) : BaseStrength(*pDefender);
+				const int iAttack = Rules().bGoesAnywhere ? max(1, pUnit->GetMaxAttackStrength(pUnit->plot(), pPlot, pDefender))
+				    : ProjectedAttack(*pUnit, *pDefender, *pPlot, false);
+				const int iDefense = Rules().bGoesAnywhere ? max(1, pDefender->GetMaxDefenseStrength(pPlot, pUnit))
+				    : ProjectedDefense(*pDefender, *pPlot, pUnit, false);
 				iDealt = pUnit->getCombatDamage(iAttack, iDefense, pUnit->getDamage(), false, false, false);
 				iTaken = (Rules().bGoesAnywhere ? pDefender : pUnit)->getCombatDamage(iDefense, iAttack, pDefender->getDamage(), false, false, false);
 			}
