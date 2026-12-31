@@ -1292,8 +1292,7 @@ UnitTypes CvBarbarianTribes::GetNextUnit(const CvCity& kCity)
 void CvBarbarianTribes::DoCityProduction(CvCity* pCity)
 {
 	const Tribe* pTribe = FindTribeOfCity(pCity->GetID());
-	// The engine asks twice after each unit (CvCity::popOrder and doProduction). The second time the first answer would count as a unit in
-	// training, and another line would be next. So a city goes on with what it has begun
+	// A city goes on with what it has begun. Asked again, it would count that unit as one in training, and another line would be next
 	if(pTribe != NULL && HasArmy(*pTribe) && pCity->isProduction())
 		return;
 	if(pTribe != NULL ? !HasRoomFor(*pTribe, *pCity) : CountBarbarians(*pCity->plot(), 3) >= 2 * GC.getBARBARIAN_TRIBE_GUARDS())
