@@ -377,6 +377,33 @@ INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_TURNS', 10);
 -- 0 = no ships in armies. 1 = ships help an army on land against a city on the coast. 2 = armies also cross the sea.
 INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SHIPS', 2);
 
+-- How much of its army a computer player wants of each kind of unit. The DLL knows no kinds: mods name them and set the numbers in these two
+-- tables. Without rows everything is as before. Humans, city-states and barbarians have no shares.
+-- A city still gives everything that it can train a score. Then units of a group below its target get a higher score and units of a group above it
+-- a lower one. AI_UNIT_SHARE_RANGE_PERCENT percentage points above the target they keep AI_UNIT_SHARE_FLOOR_PERCENT percent of it, and never less.
+-- So a target is what to train first. It is no promise and forbids nothing. The hard maximum does: the computer neither trains nor buys more
+-- units of this group. Upgrades, gifts and captured units are always allowed. For both count the units that the player has and those that its
+-- other cities train.
+--   Only a limit, for example for tanks: fill HardMaxPercent and leave TargetPercent empty.
+--   A target alone does nothing. Two groups or more need one, because a city compares the groups that it can train with each other. If it can
+--   train only some of them, their targets and the range count in proportion. Targets do not have to add up to 100.
+--   Units without a common promotion: give them a new one without effects as a mark.
+-- Wrong rows and numbers are left out, and CustomMods.log says why.
+create table if not exists AI_UnitShareGroups (
+	GroupType text primary key not null,						-- any name
+	Domain text not null references Domains(Type),				-- only units of this domain, and compared only with them
+	TargetPercent integer default null,							-- from 0 to 100
+	HardMaxPercent integer default null							-- of all units of the domain that can fight, also those without a group
+);
+-- A unit belongs to a group if its type starts with one of the promotions (Unit_FreePromotions). The first group of the table that fits counts.
+create table if not exists AI_UnitShareGroup_Promotions (
+	GroupType text not null references AI_UnitShareGroups(GroupType),
+	PromotionType text not null references UnitPromotions(Type)
+);
+-- For all groups. A smaller range pulls harder, also below the target.
+INSERT INTO Defines(Name, Value) VALUES('AI_UNIT_SHARE_RANGE_PERCENT', 5);
+INSERT INTO Defines(Name, Value) VALUES('AI_UNIT_SHARE_FLOOR_PERCENT', 25);
+
 -- What kings can do. Nothing here is limited to them.
 -- Base combat strength grows by this percentage of the summed base strength of all visible enemy units within this range.
 ALTER TABLE UnitPromotions ADD NearbyEnemyStrengthPercent INTEGER DEFAULT 0;

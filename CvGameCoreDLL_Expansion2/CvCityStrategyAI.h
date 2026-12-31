@@ -206,6 +206,7 @@ public:
 private:
 
 	void ReweightByCost();
+	void ReweightByUnitShares();
 
 	// Logging functions
 	void LogFlavors(FlavorTypes eFlavor = NO_FLAVOR);
