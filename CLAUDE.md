@@ -184,23 +184,24 @@ m_iValue("CvUnit::m_iValue", m_syncArchive)
 
 ## Release Forms and Bit-Width Lines
 
-Two separate width lines build this repository; both have debug and release configurations, and both
-feed the two distribution forms (A: mods loaded from MODS; B: pseudo-DLC built with MultiPlayer
-ModsPack Maker-SP, merged database + manual InGame Lua mounting).
+Both widths build from the same branch; there are no separate 32-bit and 64-bit branches. In this fork
+current work is on `dev` and the default branch is `master`. The 64-bit core has debug and release
+configurations, the 32-bit DLL is release only. Both feed the two distribution forms (A: mods loaded from
+MODS; B: pseudo-DLC built with MultiPlayer ModsPack Maker-SP, merged database + manual InGame Lua mounting).
 
-- 32-bit is built from the `V11dev` branch only (`build-mpdll.cmd`, Release|Win32; Debug|Win32 for
-  the debug build).
-- 64-bit is built from `V11dev-x64` only (`build_x64.cmd release|debug`) and needs the **64-bit
-  plugin**: the 32-bit proxy `CvGameCore_Expansion2.dll`, `vpproxy.ini`, `shell_composite.*` and
-  `VP64\{server.exe, CvGameCore_Expansion2_x64.dll, CvGameDatabase_x64.dll, CvLocalization_x64.dll,
-  lua51_x64.dll, purity.tsv}`. Plugin and x64 DLL must use the same configuration (dbg with dbg, rel
-  with rel); `purity.tsv` must be regenerated for each new x64 DLL (a mismatch only drops the
-  pure-getter fast path, it does not crash).
-- The 32-bit build cannot work on `V11dev-x64` (FunctionsRef.h uses `std::index_sequence`, absent from
-  VS2013, and the link hits LNK2005 against CvGameCoreDLLUtilWin32.lib). That is expected, not a
-  regression: do not "fix" the branch for it.
-- "VP64" is only the plugin's internal name, not a distribution form and not tied to one deployment.
-- Details: `_review_tmp/vp64-sp-remote-handoff.md` section 1.1.
+- 32-bit is built by `release.cmd` (`release.ps1` -> `tools/build32_clang.py`: clang-cl `-m32`, open
+  FireWorks stubs) and ships as `DLL\CvGameCore_Expansion2_x86.openfires.dll`.
+- 64-bit is built by `build_x64.cmd release|debug` and needs the **64-bit plugin**: the 32-bit proxy
+  `CvGameCore_Expansion2.dll`, `sp64helper.exe`, `sp64proxy.ini`, `shell_composite.*` and
+  `SP64\{server.exe, CvGameCore_Expansion2_x64.dll, CvGameDatabase_x64.dll, CvLocalization_x64.dll,
+  lua51_x64.dll, purity.tsv}`. `build_sp64.cmd` builds the release plugin and the x64 core together.
+  Plugin and x64 DLL must use the same configuration (dbg with dbg, rel with rel); `purity.tsv` must be
+  regenerated for each new x64 DLL (a mismatch only drops the pure-getter fast path, it does not crash).
+- "VP64" is the old name of the plugin, now "SP64". It survives in some file, folder and variable names
+  (`BuildTemp\vp64-kit`); it is not a distribution form and not tied to one deployment.
+- CI: `.github/workflows/build.yml` builds both widths and packs the mod, `build-sp64.yml` only the 64-bit
+  side. Neither starts by itself for `dev`: run them by hand (workflow_dispatch) on the branch.
+- Linux and Mac (headless games, no Windows): `sp64/headless/README.md`.
 
 ## Build Instructions
 
@@ -209,24 +210,31 @@ ModsPack Maker-SP, merged database + manual InGame Lua mounting).
 cd CIV5MPDLL
 update_commit_id.bat
 
-# 32-bit: Build with Visual Studio
-# Open: CvGameCoreDLL.vs2022.sln
-# Build: Release|Win32
-# Output: BuildOutput/VS2022_ReleaseWin32/CvGameCore_Expansion2.dll
+# 64-bit release: the plugin and the x64 core in one command
+build_sp64.cmd
+# Output: BuildTemp/vp64-kit (the plugin) and BuildOutput/VS2022_Releasex64/CvGameCore_Expansion2.dll
+# (in the plugin as SP64\CvGameCore_Expansion2_x64.dll)
 
-# 64-bit (the VP64 out-of-process game core; needs the x64 toolchain)
-# Build: Release|x64 / Debug|x64 in the same solution (NMake project CvGameCoreDLL_x64 -> build_x64.cmd)
-# Output: BuildOutput/VS2022_Releasex64/CvGameCore_Expansion2.dll  (deploy as VP64\CvGameCore_Expansion2_x64.dll)
-# Command line: build_x64.cmd release|debug ; toolchain path via VP64_TOOLCHAIN (default %TEMP%\vp64src1),
-# stubs via VP64_STUBS. First Debug|x64 use: build_x64.cmd deps-debug (debug stubs + CvGameDatabase/
-# CvLocalization + protobuf, ~10 s; VPDEBUG changes FAutoVariableBase, so a debug DLL must link debug stubs).
+# 32-bit release, after build_sp64.cmd (-SkipX64 reuses its x64 core and plugin)
+release.cmd -SkipX64
+# Output: %TEMP%\mpdll32-release\CvGameCore_Expansion2.dll (change with -Out32), copied with the plugin
+# into (1) CIV5MPDLL\DLL. Add -Pack to pack the mod into the game's MODS folder.
+
+# Only the x64 core: build_x64.cmd release|debug, or Release|x64 / Debug|x64 in CvGameCoreDLL.vs2022.sln
+# (NMake project CvGameCoreDLL_x64 -> build_x64.cmd; the solution has no Win32 configuration).
+# Output: BuildOutput/VS2022_Releasex64 or VS2022_Debugx64. The toolchain is sp64/ in this repository
+# (override: SP64_TOOLCHAIN), the release stubs are the ones build_sp64.cmd extracts (override: SP64_STUBS).
+# First Debug|x64 use: build_x64.cmd deps-debug (debug stubs + CvGameDatabase/CvLocalization + protobuf,
+# ~10 s; VPDEBUG changes FAutoVariableBase, so a debug DLL must link debug stubs). It needs SP64_PROTOBUF_LIB=
+# <repo>\BuildTemp\vp64build-rel\stubs\libprotobuf-lite-x64.lib, which build_sp64.cmd extracts.
 # The x64 build is not reproducible (COFF timestamps) and the headless final-summary is per configuration
 # (release E68C5E9E..., debug BA95AA91...: stable per binary, different across configs): compare equivalence
 # within one configuration, use release for regressions.
 ```
 
-**Prerequisites**: LLVM 19 and Python; the 32-bit builds use the vendored VC9/SDK 6.0A headers under
-`third_party/vc9-runtime` (no VS2008 install), x64 uses the SP64 toolchain; VS2022 is only needed for the IDE project.
+**Prerequisites**: LLVM 19.1.7 (CI sets `SP64_LLVM_BIN` for x64 and `VP64_LLVM_BIN` for 32-bit), Python 3.11+ and
+VS2022 with C++ and CMake (the command-line builds use its MSVC tools too, not only the IDE project). The 32-bit
+builds use the vendored VC9/SDK 6.0A headers under `third_party/vc9-runtime` (no VS2008 install).
 
 ## File Organization
 
