@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and run the C++ rule tests in this folder (every *.cpp that includes an SP*.h rule header).
+"""Build and run the C++ rule tests in this folder (every *.cpp).
 
 They need no game and no Windows, only a C++ compiler: clang++ or g++ from PATH, or the one in CXX.
 

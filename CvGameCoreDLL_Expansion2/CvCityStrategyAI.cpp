@@ -13,6 +13,7 @@
 #include "ICvDLLUserInterface.h"
 #include "CvGameCoreUtils.h"
 #include "CvLaborPower.h"
+#include "CvUnitShares.h"
 #include "CvInternalGameCoreUtils.h"
 #include "CvDiplomacyAIEnums.h"
 #include "CvDiplomacyAI.h"
@@ -1311,6 +1312,7 @@ void CvCityStrategyAI::ChooseProduction(bool bUseAsyncRandom, BuildingTypes eIgn
 	}
 
 	ReweightByCost();
+	ReweightByUnitShares();
 
 	m_Buildables.SortItems();
 
@@ -1969,6 +1971,30 @@ void CvCityStrategyAI::ReweightByCost()
 		int iNewWeight = CityStrategyAIHelpers::ReweightByTurnsLeft(m_Buildables.GetWeight(iI), buildable.m_iTurnsToConstruct);
 		m_Buildables.SetWeight(iI, iNewWeight);
 	}
+}
+
+/// Raise the scores of units that the army has too few of and lower those that it has too many of, see AI_UnitShareGroups
+void CvCityStrategyAI::ReweightByUnitShares()
+{
+	const CvPlayer& kPlayer = GET_PLAYER(m_pCity->getOwner());
+	std::vector<CvUnitShareRule::Candidate> aCandidates;
+	std::vector<int> aiItems;
+	for(int iI = 0; iI < m_Buildables.size(); iI++)
+	{
+		const CvCityBuildable& kItem = m_Buildables.GetElement(iI);
+		const bool bAsked = kItem.m_eBuildableType == CITY_BUILDABLE_UNIT_FOR_OPERATION || kItem.m_eBuildableType == CITY_BUILDABLE_UNIT_FOR_ARMY;
+		if(!bAsked && kItem.m_eBuildableType != CITY_BUILDABLE_UNIT)
+			continue;
+		const CvUnitShareRule::Candidate kCandidate = {CvUnitShares::GetGroup(kPlayer, (UnitTypes)kItem.m_iIndex), bAsked, m_Buildables.GetWeight(iI)};
+		if(kCandidate.iGroup < 0 || kCandidate.iScore <= 0)
+			continue;
+		aCandidates.push_back(kCandidate);
+		aiItems.push_back(iI);
+	}
+
+	CvUnitShares::Reweight(*m_pCity, aCandidates);
+	for(size_t i = 0; i < aCandidates.size(); i++)
+		m_Buildables.SetWeight(aiItems[i], aCandidates[i].iScore);
 }
 
 /// Log new flavor settings

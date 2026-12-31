@@ -125,6 +125,7 @@ CvUnitMission.cpp
 CvUnitMovement.cpp
 CvUnitProductionAI.cpp
 CvUnitPromotionEffects.cpp
+CvUnitShares.cpp
 CvVotingClasses.cpp
 CvWonderProductionAI.cpp
 CvWorldBuilderMapLoader.cpp

@@ -326,6 +326,9 @@
     <ClCompile Include="CvUnitProductionAI.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="CvUnitShares.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="CvVotingClasses.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -908,6 +911,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvUnitProductionAI.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CvUnitShares.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="CvUnitShareRule.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CvVotingClasses.h">

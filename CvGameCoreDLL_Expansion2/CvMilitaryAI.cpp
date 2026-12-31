@@ -13,6 +13,7 @@
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
 #include "CvNationalMilitaryDispatcher.h"
+#include "CvUnitShares.h"
 #include "SPMilitaryPlan.h"
 #include "SPRecruitment.h"
 #include "SPFrontline.h"
@@ -1258,7 +1259,7 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 				if(ai != UNITAI_ATTACK && ai != UNITAI_DEFENSE && ai != UNITAI_COUNTER &&
 					ai != UNITAI_RANGED && ai != UNITAI_CITY_BOMBARD)
 					continue;
-				if(SPBuildRole(*info) != role)
+				if(SPBuildRole(*info) != role || CvUnitShares::IsFull(*m_pPlayer, type))
 					continue;
 				const int score = city->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type);
 				if(score <= weight || !city->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD))
