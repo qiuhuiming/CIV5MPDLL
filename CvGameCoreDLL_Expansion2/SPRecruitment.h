@@ -2,6 +2,7 @@
 
 // SP NewHandicap's limits are on the count *after* delivery. A candidate
 // therefore needs a free place before a city commits production or money.
+// Its militia limits are left out on purpose: smart war has none.
 namespace SPRecruitment
 {
 	inline int ArmyLimit(int cities)
@@ -19,11 +20,9 @@ namespace SPRecruitment
 		return 3 * coastal > 2 * cities;
 	}
 
-	inline bool CanAddClass(int cities, int committed, bool militia, bool rangedOrSiege,
+	inline bool CanAddClass(int cities, int committed, bool rangedOrSiege,
 		bool coastalLimit, bool atWarWithHuman)
 	{
-		if(militia && committed >= (atWarWithHuman ? cities * 3 : cities / 5))
-			return false;
 		if(rangedOrSiege && committed >= cities * 4)
 			return false;
 		return !coastalLimit || atWarWithHuman || committed < CoastalLimit(cities);

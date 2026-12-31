@@ -17,10 +17,9 @@ p:ChangeNumResourceTotal(ids.RESOURCE_MANPOWER, 30)
 p:ChangeGold(10000)
 city:SetNumRealBuilding(p:GetCivBuilding(ids.BUILDINGCLASS_BARRACKS), 1)
 assert(p:GetNumCities() == 1 and p:GetUnitClassCount(class) == 0)
-assert(not city:CanTrain(ids.UNIT_WARRIOR), "one-city AI cannot keep militia")
 assert(city:CanTrain(kind) and city:IsCanPurchase(true, true, kind, -1, -1, gold))
 
-local function add()
+local function add(kind)
     for i = 0, Map.GetNumPlots() - 1 do
         local q = Map.GetPlotByIndex(i)
         if not q:IsWater() and not q:IsMountain() and not q:IsNaturalWonder()
@@ -30,6 +29,16 @@ local function add()
     end
     error("need a free land tile")
 end
+
+-- Militia has no limit of its own, also above the old three per city.
+local warrior, militia = ids.UNIT_WARRIOR, {}
+for n = 0, 4 do
+    assert(p:GetUnitClassCount(ids.UNITCLASS_WARRIOR) == n)
+    assert(city:CanTrain(warrior) and city:IsCanPurchase(true, true, warrior, -1, -1, gold),
+        "militia limit at " .. n)
+    militia[#militia+1] = add(warrior)
+end
+for _,u in ipairs(militia) do u:Kill() end
 
 local function queue()
     city:PushOrder(train, kind, -1, 0, true, false)
@@ -46,16 +55,16 @@ GameEvents.CityTrained.Add(function(owner, id, uid)
     end
 end)
 
-add()
-add()
-local third = add()
+add(kind)
+add(kind)
+local third = add(kind)
 queue()
 city:SetUnitProduction(kind, 5)
 assert(city:CanTrain(kind, 1), "pending unit must not block its own continuation")
 assert(city:IsCanPurchase(true, true, kind, -1, -1, gold), "cannot hurry the last slot")
 city:PushOrder(train, kind, -1, 0, false, true)
 assert(city:GetOrderQueueLength() == 1, "last place was reserved twice")
-local extra = add() -- a gift filled the last place after work began
+local extra = add(kind) -- a gift filled the last place after work began
 assert(not city:CanTrain(kind) and not city:CanTrain(kind, 1))
 local before, pop = p:GetGold(), city:GetPopulation()
 city:Purchase(kind, -1, -1, gold)
