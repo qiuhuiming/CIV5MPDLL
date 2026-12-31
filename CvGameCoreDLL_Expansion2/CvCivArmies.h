@@ -53,7 +53,7 @@ public:
 	static bool IsCommanded(const CvUnit& kUnit);
 	/// Could this unit join a field army of its owner? Alive, a combat unit on land or at sea, not immobile, in no field army, in no army of an
 	/// operation, and without an order or a levy of a province. The one test of Start and Reinforce: the mind asks it before it offers a unit
-	static bool IsFreeToJoin(const CvUnit& kUnit);
+	static bool IsFreeToJoin(const CvUnit& kUnit, bool bOnTheMove = false);
 
 	// For CvPlayerAI::AI_unitUpdate
 	bool HasWork() const { return !m_vArmies.empty() || !m_mReturning.empty(); }

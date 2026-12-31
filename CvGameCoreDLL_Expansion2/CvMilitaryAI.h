@@ -240,7 +240,7 @@ public:
 
 	// Planned sieges of barbarian cities
 	static bool PlansBarbarianSieges();
-	bool IsNeededAtHome();
+	bool IsNeededAtHome(bool bUnderWay = false);
 	bool UsesTribeCampaign() const;
 	int TribeRecruitScore(const CvUnit& unit) const;
 	bool IsAtHome(const CvUnit& kUnit) const;
@@ -372,7 +372,7 @@ private:
 	void FindArmyRecruits(const CvCity& kCenter, std::vector<int>& viUnits, bool bReinforcing = false, const CvCity* pLandingTarget = NULL);
 	bool IsNeededForOperation();
 	bool IsArmyEnemy(PlayerTypes eEnemy) const;
-	int CountFreeLandTroops() const;
+	int CountFreeLandTroops(bool bOnTheMove = false) const;
 	CvMilitaryTarget FindKnownHunt();
 	CvMilitaryTarget FindKnownNavalTarget(PlayerTypes eEnemy, bool bFleet, int* piScore = NULL);
 	bool CanReinforceSiege(const CvCivArmy& kArmy) const;
