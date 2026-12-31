@@ -15,6 +15,7 @@ namespace
 {
 std::vector<Group> s_aGroups;		// in the order of the table
 std::vector<int> s_aiGroupOf;		// by UnitTypes
+std::vector<int> s_aiUniqueBonus;	// by DomainTypes
 int s_iRange = 1, s_iFloor = 0;		// AI_UNIT_SHARE_RANGE_PERCENT, and AI_UNIT_SHARE_FLOOR_PERCENT as a factor
 
 void Complain(const char* szTable, Database::Results& kRow, const char* szWhy)
@@ -76,7 +77,7 @@ void CvUnitShares::LoadTables()
 	s_aGroups.clear();
 	Database::Results kGroups;
 	if(GC.GetGameDatabase()->Execute(kGroups,
-		"select g.GroupType, g.Domain, ifnull(d.ID, -1), ifnull(g.TargetPercent, -1), ifnull(g.HardMaxPercent, -1) "
+		"select g.GroupType, g.Domain, ifnull(d.ID, -1), ifnull(g.Weight, -1), ifnull(g.HardMaxPercent, -1) "
 		"from AI_UnitShareGroups g left join Domains d on d.Type = g.Domain order by g.rowid"))
 	{
 		while(kGroups.Step())
@@ -84,10 +85,10 @@ void CvUnitShares::LoadTables()
 			Group g = {kGroups.GetInt(2), kGroups.GetInt(3), kGroups.GetInt(4)};
 			if(g.iDomain < 0)
 				Complain("AI_UnitShareGroups", kGroups, "unknown Domain, the row does nothing");
-			if(g.iTarget < -1 || g.iTarget > 100)
+			if(g.iWeight < -1 || g.iWeight > MAX_WEIGHT)
 			{
-				Complain("AI_UnitShareGroups", kGroups, "no target: TargetPercent must be from 0 to 100");
-				g.iTarget = -1;
+				Complain("AI_UnitShareGroups", kGroups, "no weight: Weight must be from 0 to 10000");
+				g.iWeight = -1;
 			}
 			if(g.iHardMax < -1 || g.iHardMax > 100)
 			{
@@ -95,6 +96,23 @@ void CvUnitShares::LoadTables()
 				g.iHardMax = -1;
 			}
 			s_aGroups.push_back(g);
+		}
+	}
+
+	s_aiUniqueBonus.assign(NUM_DOMAIN_TYPES, 0);
+	Database::Results kDomains;
+	if(GC.GetGameDatabase()->Execute(kDomains,
+		"select s.Domain, s.UniqueBonus, ifnull(d.ID, -1) from AI_UnitShareDomains s left join Domains d on d.Type = s.Domain order by s.rowid"))
+	{
+		while(kDomains.Step())
+		{
+			const int iBonus = kDomains.GetInt(1), iDomain = kDomains.GetInt(2);
+			if(iDomain < 0)
+				Complain("AI_UnitShareDomains", kDomains, "unknown Domain, the row does nothing");
+			else if(iBonus < 0 || iBonus > MAX_WEIGHT)
+				Complain("AI_UnitShareDomains", kDomains, "no bonus: UniqueBonus must be from 0 to 10000");
+			else
+				s_aiUniqueBonus[iDomain] = iBonus;
 		}
 	}
 
@@ -125,6 +143,13 @@ int CvUnitShares::GetGroup(const CvPlayer& kPlayer, UnitTypes eUnit)
 	return s_aGroups.empty() || eUnit == NO_UNIT || kPlayer.isHuman() || !kPlayer.isMajorCiv() ? -1 : s_aiGroupOf[eUnit];
 }
 
+bool CvUnitShares::IsUnique(const CvPlayer& kPlayer, UnitTypes eUnit)
+{
+	const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+	const CvUnitClassInfo* pkClass = pkUnit == NULL ? NULL : GC.getUnitClassInfo((UnitClassTypes)pkUnit->GetUnitClassType());
+	return pkClass != NULL && pkClass->getDefaultUnitIndex() != eUnit && kPlayer.getCivilizationInfo().getCivilizationUnits(pkUnit->GetUnitClassType()) == eUnit;
+}
+
 bool CvUnitShares::IsFull(const CvPlayer& kPlayer, UnitTypes eUnit)
 {
 	const int iGroup = GetGroup(kPlayer, eUnit);
@@ -134,5 +159,5 @@ bool CvUnitShares::IsFull(const CvPlayer& kPlayer, UnitTypes eUnit)
 void CvUnitShares::Reweight(const CvCity& kCity, std::vector<Candidate>& aCandidates)
 {
 	if(!aCandidates.empty())
-		CvUnitShareRule::Reweight(s_aGroups, CountUnits(GET_PLAYER(kCity.getOwner()), &kCity), s_iRange, s_iFloor, aCandidates);
+		CvUnitShareRule::Reweight(s_aGroups, s_aiUniqueBonus, CountUnits(GET_PLAYER(kCity.getOwner()), &kCity), s_iRange, s_iFloor, aCandidates);
 }

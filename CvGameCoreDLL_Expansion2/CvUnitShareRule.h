@@ -3,7 +3,7 @@
 #include <climits>
 #include <vector>
 
-// The arithmetic behind the table AI_UnitShareGroups, which NewTableChanges.sql explains.
+// The arithmetic behind the tables AI_UnitShareGroups and AI_UnitShareDomains, which NewTableChanges.sql explains.
 // Without game types, so that sp64/server/tests/core/unit_shares.cpp can test it alone. Whole numbers only: all computers must agree.
 namespace CvUnitShareRule
 {
@@ -11,7 +11,8 @@ namespace CvUnitShareRule
 	struct Group
 	{
 		int iDomain;
-		int iTarget, iHardMax;	// percent
+		int iWeight;	// at most MAX_WEIGHT
+		int iHardMax;	// percent
 	};
 
 	// What a player has and trains
@@ -27,16 +28,19 @@ namespace CvUnitShareRule
 		int iGroup;
 		bool bAsked;	// an operation or an army asks for this type
 		int iScore;
+		bool bUnique;	// the civilization's own unique unit
 	};
 
-	// Sums over what a city can train in one domain
+	// Sums over one domain
 	struct Compared
 	{
-		int iTargets, iUnits;
+		long long iTable;			// weights of all groups of the table
+		long long iWeights, iUnits;	// only of the groups that the city can train
 		long long iBest, iBestNew;	// scores of the units that nobody asks for
 	};
 
-	enum { ONE = 1000 };	// the factor that changes nothing. A floor is measured in it too
+	enum { ONE = 1000 };			// the factor that changes nothing. A floor is measured in it too
+	enum { MAX_WEIGHT = 10000 };	// so that everything fits into 64 bits
 
 	// Whether a player has so many units of a group that it does not want another one. An army without units has room for the first
 	inline bool IsFull(const std::vector<Group>& aGroups, int iGroup, const Count& kCount)
@@ -46,31 +50,52 @@ namespace CvUnitShareRule
 		return g.iHardMax == 0 || (g.iHardMax > 0 && iArmy > 0 && kCount.aiGroup[iGroup] * (long long)100 >= g.iHardMax * iArmy);
 	}
 
-	// What the score of a group is multiplied with: ONE at its target, more below it, less above it and iFloor from iRange percentage points above
-	// it on. A target is its part of the sum of targets, so they need not add up to 100
+	// What the score of a group is multiplied with: ONE if its part of the units is its part of the weights, more if it has less, less if it has more.
+	// The difference is measured against all weights of the table. If the group has iRange percent of them too much, it gets iFloor
 	inline long long GetFactor(const Group& g, int iUnits, const Compared& kAll, int iRange, int iFloor)
 	{
 		const long long iAll = kAll.iUnits > 0 ? kAll.iUnits : 1;
-		const long long iMissing = g.iTarget * iAll - iUnits * (long long)kAll.iTargets;
-		const long long iFactor = ONE + iMissing * (iMissing > 0 ? ONE : ONE - iFloor) / (iAll * iRange);
+		const long long iTable = kAll.iTable > 0 ? kAll.iTable : 1;
+		const long long iMissing = g.iWeight * iAll - iUnits * kAll.iWeights;
+		const long long iFactor = ONE + iMissing * (iMissing > 0 ? ONE : ONE - iFloor) * 100 / (iAll * iTable * iRange);
 		return iFactor > iFloor ? iFactor : iFloor;
 	}
 
-	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain
-	inline void Reweight(const std::vector<Group>& aGroups, const Count& kCount, int iRange, int iFloor, std::vector<Candidate>& aCandidates)
+	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain.
+	// aiUniqueBonus is by domain
+	inline void Reweight(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, int iRange, int iFloor,
+		std::vector<Candidate>& aCandidates)
 	{
-		// Only groups that the city can train are compared, each with those of its own domain
-		const Compared kNone = {0, 0, 0, 0};
+		const Compared kNone = {0, 0, 0, 0, 0};
 		std::vector<Compared> aCompared(kCount.aiDomain.size(), kNone);
+		for(size_t i = 0; i < aGroups.size(); ++i)
+		{
+			if(aGroups[i].iDomain >= 0 && aGroups[i].iWeight > 0)
+				aCompared[aGroups[i].iDomain].iTable += aGroups[i].iWeight;
+		}
+
+		// From here on a group weighs more if the city can train an own unique unit of it, and only once
+		std::vector<bool> abUnique(aGroups.size(), false);
+		for(size_t i = 0; i < aCandidates.size(); ++i)
+		{
+			const int iGroup = aCandidates[i].iGroup;
+			Group& g = aGroups[iGroup];
+			if(!aCandidates[i].bUnique || abUnique[iGroup] || g.iWeight < 0)
+				continue;
+			abUnique[iGroup] = true;
+			g.iWeight += aiUniqueBonus[g.iDomain];
+		}
+
+		// Only groups that the city can train are compared, each with those of its own domain
 		std::vector<bool> abSeen(aGroups.size(), false);
 		for(size_t i = 0; i < aCandidates.size(); ++i)
 		{
 			const int iGroup = aCandidates[i].iGroup;
 			const Group& g = aGroups[iGroup];
-			if(abSeen[iGroup] || g.iTarget < 0)
+			if(abSeen[iGroup] || g.iWeight < 0)
 				continue;
 			abSeen[iGroup] = true;
-			aCompared[g.iDomain].iTargets += g.iTarget;
+			aCompared[g.iDomain].iWeights += g.iWeight;
 			aCompared[g.iDomain].iUnits += kCount.aiGroup[iGroup];
 		}
 
@@ -80,10 +105,10 @@ namespace CvUnitShareRule
 			const Candidate& c = aCandidates[i];
 			const Group& g = aGroups[c.iGroup];
 			Compared& kAll = aCompared[g.iDomain];
-			aiNew[i] = c.iScore * (g.iTarget >= 0 ? GetFactor(g, kCount.aiGroup[c.iGroup], kAll, iRange, iFloor) : ONE);
+			aiNew[i] = c.iScore * (g.iWeight >= 0 ? GetFactor(g, kCount.aiGroup[c.iGroup], kAll, iRange, iFloor) : ONE);
 			if(IsFull(aGroups, c.iGroup, kCount))
 				aiNew[i] = 0;
-			if(c.bAsked || g.iTarget < 0)
+			if(c.bAsked || g.iWeight < 0)
 				continue;
 			if(kAll.iBest < c.iScore)
 				kAll.iBest = c.iScore;
@@ -103,7 +128,7 @@ namespace CvUnitShareRule
 			}
 			const Compared& kAll = aCompared[aGroups[c.iGroup].iDomain];
 			const long long iPart = 1 + kAll.iBestNew / 1000000000;		// so that the highest scores also fit into 64 bits
-			const long long iScore = c.bAsked || aGroups[c.iGroup].iTarget < 0 ? aiNew[i] / ONE :
+			const long long iScore = c.bAsked || aGroups[c.iGroup].iWeight < 0 ? aiNew[i] / ONE :
 				aiNew[i] / iPart * kAll.iBest / (kAll.iBestNew / iPart);
 			c.iScore = iScore < 1 ? 1 : iScore > INT_MAX / 100 ? INT_MAX / 100 : (int)iScore;
 		}

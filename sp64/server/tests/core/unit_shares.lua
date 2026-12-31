@@ -46,7 +46,7 @@ local function scores(city)
 	return found
 end
 local function check(got, want, what)
-	for _, name in ipairs({ "SWORDSMAN", "SPEARMAN", "HORSEMAN", "CHARIOT_ARCHER", "WARRIOR", "SCOUT" }) do
+	for _, name in ipairs({ "SWORDSMAN", "SPEARMAN", "HORSEMAN", "CHARIOT_ARCHER", "ROMAN_BALLISTA", "WARRIOR", "SCOUT" }) do
 		assert(got[name] == want[name], what .. ", " .. name .. ": " .. tostring(got[name]) .. ", expected " .. tostring(want[name]))
 	end
 end
@@ -58,18 +58,18 @@ local city = base(player, start)
 city:PushOrder(OrderTypes.ORDER_TRAIN, G.UNIT_WARRIOR, -1, 0, true, false)
 city:PopOrder(0, 0, 1)	-- makes the log
 
--- An army at its targets, 60 to 40, changes no score. Militia has no target, so its scores never change
+-- An army at its shares, 60 to 40, changes no score. Militia has no weight, so its scores never change
 army(player, { SWORDSMAN = 3, SPEARMAN = 3, HORSEMAN = 4 })
 local old = scores(city)
 for _, name in ipairs({ "SWORDSMAN", "SPEARMAN", "HORSEMAN", "CHARIOT_ARCHER", "WARRIOR" }) do assert((old[name] or 0) > 0, "the city cannot train " .. name) end
 
 -- 80 to 20: foot keeps a quarter of its score, horses get the double. Then all rise or fall until the best unit has the best score from before
 local function expect(foot, horse)
-	local best, bestNew, want = 0, 0, {}
-	for name, factor in pairs({ SWORDSMAN = foot, SPEARMAN = foot, HORSEMAN = horse, CHARIOT_ARCHER = horse }) do
+	local factors, best, bestNew, want = { SWORDSMAN = foot, SPEARMAN = foot, HORSEMAN = horse, CHARIOT_ARCHER = horse, ROMAN_BALLISTA = old.ROMAN_BALLISTA and horse }, 0, 0, {}
+	for name, factor in pairs(factors) do
 		best, bestNew = math.max(best, old[name]), math.max(bestNew, old[name] * factor)
 	end
-	for name, factor in pairs({ SWORDSMAN = foot, SPEARMAN = foot, HORSEMAN = horse, CHARIOT_ARCHER = horse }) do
+	for name, factor in pairs(factors) do
 		want[name] = math.max(1, math.floor(old[name] * factor * best / bestNew))
 	end
 	want.WARRIOR, want.SCOUT = old.WARRIOR, old.SCOUT
@@ -79,6 +79,19 @@ army(player, { SWORDSMAN = 4, SPEARMAN = 4, HORSEMAN = 2 })
 check(scores(city), expect(0.25, 2), "too much foot")
 army(player, { SPEARMAN = 3, HORSEMAN = 4, CHARIOT_ARCHER = 3 })
 check(scores(city), expect(2.5, 0.25), "too many horses")
+
+-- While the city can train its unique unit, which belongs to Horse, 3 to 3 are the weights and 50 to 50 changes no score. Without oil it is 3 to 2 again
+assert(old.ROMAN_BALLISTA == nil, "the unique unit needs no oil")
+local without = old
+army(player, { SWORDSMAN = 3, SPEARMAN = 2, HORSEMAN = 3, CHARIOT_ARCHER = 2 })
+player:ChangeNumResourceTotal(G.RESOURCE_OIL, 1)
+old = scores(city)
+assert((old.ROMAN_BALLISTA or 0) > 0, "the city cannot train its unique unit")
+army(player, { SWORDSMAN = 3, SPEARMAN = 3, HORSEMAN = 4 })
+check(scores(city), expect(0.55, 1.6), "a unique unit among the horses")
+player:ChangeNumResourceTotal(G.RESOURCE_OIL, -1)
+old = without
+check(scores(city), old, "no oil for the unique unit")
 
 -- The hard maximum: with 2 of 9 the city may train militia, whatever it trains now. With one more in another city it is 3 of 10
 army(player, { WARRIOR = 2, SPEARMAN = 4, HORSEMAN = 3 })
@@ -100,9 +113,10 @@ army(minor, { SPEARMAN = 1, WARRIOR = 4 })
 check(scores(town), before, "city-state")
 
 local complaints = {}
-for row, why in log("CustomMods.log"):gmatch("AI_UnitShareGroup[%w_]*: ([^:]+): ([^:,\r\n]+)") do complaints[row] = why end
-for row, why in pairs({ ["Nowhere, DOMAIN_NOWHERE"] = "unknown Domain", ["Too low, DOMAIN_LAND"] = "no target", ["Too high, DOMAIN_LAND"] = "no target",
-	["Too many, DOMAIN_LAND"] = "no hard maximum", ["Nobody, PROMOTION_TEST_FOOT"] = "unknown GroupType", ["Foot, PROMOTION_NOBODY"] = "unknown PromotionType" }) do
+for row, why in log("CustomMods.log"):gmatch("AI_UnitShare[%w_]*: ([^:]+): ([^:,\r\n]+)") do complaints[row] = why end
+for row, why in pairs({ ["Nowhere, DOMAIN_NOWHERE"] = "unknown Domain", ["Too low, DOMAIN_LAND"] = "no weight", ["Too high, DOMAIN_LAND"] = "no weight",
+	["Too many, DOMAIN_LAND"] = "no hard maximum", ["Nobody, PROMOTION_TEST_FOOT"] = "unknown GroupType", ["Foot, PROMOTION_NOBODY"] = "unknown PromotionType",
+	["DOMAIN_NOWHERE, 5"] = "unknown Domain", ["DOMAIN_AIR, -1"] = "no bonus", ["DOMAIN_SEA, 10001"] = "no bonus" }) do
 	assert(complaints[row] == why, "CustomMods.log about " .. row .. ": " .. tostring(complaints[row]))
 	complaints[row] = nil
 end
