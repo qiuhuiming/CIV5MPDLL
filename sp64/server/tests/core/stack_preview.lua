@@ -28,9 +28,6 @@ assert(Game.GetGameTurn() == 0 and not us:IsHuman() and us:IsAlive() and them:Is
 assert(GameDefines.PLOT_UNIT_LIMIT >= 2)
 local smart = GameDefines.SP_SMART_WAR_AI > 0 and Game.GetCustomModOption("SP_SMART_AI") == 1
     and Game.GetCustomModOption("AI_SMART_V3") == 1
-if Game.IsSPRecruitmentPreflight then
-    assert(Game.IsSPRecruitmentPreflight() == smart, "recruitment and combat switches differ")
-end
 print("CHECK smart war " .. (smart and "on" or "off"))
 local team = Teams[us:GetTeam()]
 team:Meet(them:GetTeam(), true)

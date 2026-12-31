@@ -32,7 +32,6 @@
 #include "CvCitySpecializationAI.h"
 #include "CvEconomicAI.h"
 #include "CvMilitaryAI.h"
-#include "SPRecruitment.h"
 #include "CvNotifications.h"
 #include "CvUnitCombat.h"
 #include "CvTypes.h"
@@ -3431,88 +3430,6 @@ static int DeporteePopulation(const CvCity& city, UnitTypes unit)
 		GET_PLAYER(city.getOwner()).getPolicyModifiers(POLICYMOD_SETTLER_POPULATION_CONSUME);
 }
 
-// A fresh city choice replaces the current order. A purchase can hurry the
-// same unit. Appending must reserve another slot. Already queued orders are
-// checked against deployed units on completion, so two existing queues cannot
-// block each other after the empire shrinks.
-enum SPRecruitRequest { SP_CHOICE, SP_BUY, SP_APPEND, SP_DELIVERY };
-
-static bool SPStartsWith(const CvUnitEntry& info, const char* promotion)
-{
-	const int id = GC.getInfoTypeForString(promotion, true);
-	return id >= 0 && info.GetFreePromotions(id);
-}
-
-static bool SPCanRecruit(const CvCity& city, UnitTypes type, SPRecruitRequest request)
-{
-	if(!SP_SMART_WAR_AI_ON)
-		return true;
-	const CvPlayer& player = GET_PLAYER(city.getOwner());
-	if(!player.isMajorCiv() || player.isHuman())
-		return true;
-
-	const CvUnitEntry* info = GC.getUnitInfo(type);
-	// Match the military build cap for aircraft too. Missiles and civilians
-	// do not need a slot, but like all existing units count towards the limit.
-	if(!info || (info->GetCombat() <= 0 &&
-		(info->GetRangedCombat() <= 0 || info->GetDefaultUnitAIType() == UNITAI_MISSILE_AIR)))
-		return true;
-
-	const int cities = player.getNumCities();
-	const int limit = SPRecruitment::ArmyLimit(cities);
-	int total = player.getNumUnits();
-	if(total >= limit)
-		return false;
-	const UnitClassTypes cls = (UnitClassTypes)info->GetUnitClassType();
-	int committed = player.getUnitClassCount(cls);
-	if(request != SP_DELIVERY)
-	{
-		committed += player.getUnitClassMaking(cls);
-		const UnitTypes current = city.getProductionUnit();
-		const bool replacing = current != NO_UNIT &&
-			(request == SP_CHOICE || (request == SP_BUY && current == type));
-		if(replacing && GC.getUnitInfo(current)->GetUnitClassType() == cls)
-			--committed;
-
-		// Include other cities' orders in the empire cap. Labor power consumes
-		// production but never adds a unit to the roster.
-		int loop;
-		for(const CvCity* other = player.firstCity(&loop); other; other = player.nextCity(&loop))
-		{
-			for(const OrderData* order = other->headOrderQueueNode(); order; order = other->nextOrderQueueNode(order))
-			{
-				if(order->eOrderType != ORDER_TRAIN || (replacing && other == &city && order == city.headOrderQueueNode()))
-					continue;
-				if(!CvLaborPower::IsWorker((UnitTypes)order->iData1) && ++total >= limit)
-					return false;
-			}
-		}
-	}
-
-	const bool fire = SPStartsWith(*info, "PROMOTION_ARCHERY_COMBAT") || SPStartsWith(*info, "PROMOTION_CITY_SIEGE");
-	bool coastal = false;
-	// The old Lua branch tests IsCombatUnit (positive base melee strength)
-	// and the working city of the spawn plot, including naval forts.
-	if(info->GetCombat() > 0 && committed >= SPRecruitment::CoastalLimit(cities) &&
-		GC.getGame().getHandicapType() >= 4)
-	{
-		const int ocean = GC.getMIN_WATER_SIZE_FOR_OCEAN();
-		const CvPlot* spawn = city.GetUnitProductionPlot(type);
-		const CvCity* base = spawn ? spawn->getWorkingCity() : NULL;
-		if(base && base->isCoastal(ocean))
-		{
-			int coastalCities = 0;
-			int loop;
-			for(const CvCity* other = player.firstCity(&loop); other; other = player.nextCity(&loop))
-				if(other->isCoastal(ocean))
-					++coastalCities;
-			coastal = SPRecruitment::CoastalMajority(cities, coastalCities);
-		}
-	}
-	const bool humanWar = coastal && GET_TEAM(player.getTeam()).isAtWarWithHumans();
-	return SPRecruitment::CanAddClass(cities, committed, fire, coastal, humanWar);
-}
-
 //	--------------------------------------------------------------------------------
 bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bIgnoreCost, bool bWillPurchase, CvString* toolTipSink) const
 {
@@ -3545,9 +3462,6 @@ bool CvCity::canTrain(UnitTypes eUnit, bool bContinue, bool bTestVisible, bool b
 
 	if(!bTestVisible)
 	{
-		if(!SPCanRecruit(*this, eUnit, bContinue ? SP_DELIVERY : bWillPurchase ? SP_BUY : SP_CHOICE))
-			return false;
-
 		CvUnitEntry& thisUnitInfo = *pkUnitEntry;
 		// Settlers may not be trained in Cities that are too small
 		if(thisUnitInfo.IsFound() || thisUnitInfo.IsFoundAbroad())
@@ -19714,8 +19628,7 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 	switch(eOrder)
 	{
 	case ORDER_TRAIN:
-		if(canTrain((UnitTypes)iData1) &&
-			(!SP_SMART_WAR_AI_ON || !headOrderQueueNode() || SPCanRecruit(*this, (UnitTypes)iData1, SP_APPEND)))
+		if(canTrain((UnitTypes)iData1))
 		{
 			CvUnitEntry* pkUnitInfo = GC.getUnitInfo((UnitTypes)iData1);
 			if(pkUnitInfo)
@@ -19919,12 +19832,6 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 	{
 		return;
 	}
-
-	// A lost city or a purchase can have filled the last slot since the
-	// order was placed. Cancel like CleanUpQueue, retaining its production.
-	if(bFinish && pOrderNode->eOrderType == ORDER_TRAIN &&
-		!SPCanRecruit(*this, (UnitTypes)pOrderNode->iData1, SP_DELIVERY))
-		bFinish = false;
 
 	if(bFinish)
 	{
@@ -20575,8 +20482,6 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 {
 	VALIDATE_OBJECT
 	CvPlayer& thisPlayer = GET_PLAYER(getOwner());
-	if(!SPCanRecruit(*this, eUnitType, SP_DELIVERY))
-		return FFreeList::INVALID_INDEX;
 	// Recheck after population loss or a policy change while queued.
 	const bool bDeportee = !bIsFaith && !bIsGold && IsForeignDeportee(*this, eUnitType);
 	if (bDeportee && getPopulation() <= DeporteePopulation(*this, eUnitType))
@@ -21230,7 +21135,7 @@ bool CvCity::IsCanPurchase(bool bTestPurchaseCost, bool bTestTrainable, UnitType
 		if(eUnitType >= 0)
 		{
 			// if we can't add this unit to this tile, then don't!
-			if(!CanPlaceUnitHere(eUnitType) || !SPCanRecruit(*this, eUnitType, SP_BUY))
+			if(!CanPlaceUnitHere(eUnitType))
 				return false;
 		}
 	}
@@ -22283,8 +22188,7 @@ bool CvCity::doCheckProduction()
 			if(getFirstUnitOrder((UnitTypes)iI) != -1)
 			{
 				// If we can still actually train this Unit type then don't auto-upgrade it yet
-				// A temporary recruitment cap does not obsolete the unit.
-				if(canTrain((UnitTypes)iI, true) || !SPCanRecruit(*this, (UnitTypes)iI, SP_DELIVERY))
+				if(canTrain((UnitTypes)iI, true))
 				{
 					continue;
 				}

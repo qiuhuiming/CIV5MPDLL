@@ -4,8 +4,6 @@
 assert(SPHeadlessRulesLoaded and Game.GetGameTurn() == 0)
 assert(GameDefines.SP_SMART_WAR_AI == 0 or Game.GetCustomModOption("SP_SMART_AI") == 0
     or Game.GetCustomModOption("AI_SMART_V3") == 0, "requires Smart War off")
--- Also runnable on the reference DLL from before the preflight API.
-assert(not Game.IsSPRecruitmentPreflight or not Game.IsSPRecruitmentPreflight())
 local p, ids = Players[1], GameInfoTypes
 assert(p:IsAlive() and p:IsMajorCiv() and not p:IsHuman())
 local start = p:GetStartingPlot()

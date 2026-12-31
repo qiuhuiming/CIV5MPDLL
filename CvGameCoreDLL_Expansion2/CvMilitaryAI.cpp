@@ -15,7 +15,6 @@
 #include "CvNationalMilitaryDispatcher.h"
 #include "CvUnitShares.h"
 #include "SPMilitaryPlan.h"
-#include "SPRecruitment.h"
 #include "SPFrontline.h"
 #include "CvTacticalAI.h"
 #include "CvGrandStrategyAI.h"
@@ -1124,7 +1123,7 @@ int CvMilitaryAI::GetSPBuildPercent(UnitTypes type, bool threatened, const CvCit
 	if(!info || (info->GetCombat() <= 0 && info->GetRangedCombat() <= 0) ||
 		info->GetDefaultUnitAIType() == UNITAI_EXPLORE || info->GetDefaultUnitAIType() == UNITAI_MISSILE_AIR)
 		return 100;
-	if(m_pPlayer->getNumUnits() >= SPRecruitment::ArmyLimit(m_pPlayer->getNumCities()))
+	if(m_pPlayer->getNumUnits() >= min(1000, 25 * m_pPlayer->getNumCities()))
 		return 0;
 	typedef SPReplacementBudget Budget;
 	const Budget::WarDemand war = GetSPWarDemand();
@@ -1157,7 +1156,7 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 	const Budget::Role role = m_spBudget.Priority(war, now);
 	const int gold = m_pPlayer->GetTreasury()->GetGold();
 	const bool allowed = m_spBudget.CanRush(war, now) &&
-		m_pPlayer->getNumUnits() < SPRecruitment::ArmyLimit(m_pPlayer->getNumCities()) &&
+		m_pPlayer->getNumUnits() < min(1000, 25 * m_pPlayer->getNumCities()) &&
 		(!plan.limitedTroops || plan.freeTroops > 1) && plan.manpower > 1 && gold > 0;
 
 	int cityID = -1;
@@ -1180,8 +1179,7 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 			const int quality = city->getFreeExperience() + city->getDomainFreeExperience(DOMAIN_LAND);
 			if(quality <= best)
 				continue;
-			// A higher-XP city may have no legal recruit (for example,
-			// a coastal class cap). Rank only bases that can deliver.
+			// A higher-XP city may have no legal recruit. Rank only bases that can deliver.
 			int weight = 0;
 			for(int i = 0; i < GC.getNumUnitInfos(); ++i)
 			{
