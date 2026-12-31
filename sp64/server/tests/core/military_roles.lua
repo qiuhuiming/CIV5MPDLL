@@ -17,7 +17,7 @@ local function add(name)
     assert(unit:JumpToNearestValidPlot(), name)
     unit:FinishMoves()
 end
--- Pikes and flak also use counter AI. Only the three anti-armor classes count together.
+-- Pikes, anti-tank units and flak use counter AI. The first two count as melee.
 add("INFANTRY")
 add("MOTORISED_INFANTRY")
 add("MECHANIZED_INFANTRY")

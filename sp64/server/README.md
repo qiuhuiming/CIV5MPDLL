@@ -76,9 +76,7 @@ its provenance. A standalone server build may have copied an older core from its
 - For a role and force-size regression use SP v11 with the new war AI on, the default
   new game and `--ai-logs --setup sp64/server/tests/core/military_roles.lua --steps 1`. Pass the JSON
   result's `folder` to `python sp64/server/tests/core/check_military.py FOLDER`. The setup creates
-  test units and is only for a fresh isolated game. The `anti_tank` column counts fielded
-  anti-tank guns, tank destroyers and ATGM vehicles separately from `melee` and `ranged`.
-  Production also counts outstanding orders. `visible_armor` counts visible hostile land armor.
+  test units and is only for a fresh isolated game.
 - For tactical stacking, use the same new-game settings with two land slots and
   `--setup sp64/server/tests/core/siege_cover.lua --check sp64/server/tests/core/siege_cover.lua --steps 1`.
   This creates an isolated artillery unit, infantry guard and enemy tank and checks the

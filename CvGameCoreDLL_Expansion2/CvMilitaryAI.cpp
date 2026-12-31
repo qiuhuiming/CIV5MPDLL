@@ -347,8 +347,6 @@ void CvMilitaryAI::Reset()
 	m_iNumAirUnits = 0;
 	m_iNumAntiAirUnits = 0;
 	m_iNumMeleeLandUnits = 0;
-	m_iNumAntiTankLandUnits = 0;
-	m_iSPVisibleArmor = 0;
 	m_iNumNavalUnits = 0;
 	m_iNumLandUnitsInArmies = 0;
 	m_iNumNavalUnitsInArmies = 0;
@@ -612,64 +610,7 @@ void CvMilitaryAI::SetTurnStrategyAdopted(MilitaryAIStrategyTypes eStrategy, int
 	}
 }
 
-enum SPLandRole { SP_OTHER, SP_LINE, SP_MOBILE, SP_RANGED, SP_ANTIAIR, SP_ANTITANK };
-
-// UNITAI_COUNTER also covers pikes, tercios and flak. Count the three
-// anti-armor classes together, including orders just placed by other cities.
-static const char* const SPAntiTankClasses[] = {
-	"UNITCLASS_ANTI_TANK_GUN", "UNITCLASS_TANK_DESTROYER", "UNITCLASS_ATGM_VEHICLE"
-};
-
-static bool IsSPAntiTank(const CvUnitEntry& info)
-{
-	if(info.GetDefaultUnitAIType() != UNITAI_COUNTER)
-		return false;
-	for(size_t i = 0; i < _countof(SPAntiTankClasses); ++i)
-	{
-		const int id = GC.getInfoTypeForString(SPAntiTankClasses[i], true);
-		if(id >= 0 && info.GetUnitClassType() == id)
-			return true;
-	}
-	return false;
-}
-
-static int SPAntiTankCommitted(const CvPlayer& player)
-{
-	int count = 0;
-	for(size_t i = 0; i < _countof(SPAntiTankClasses); ++i)
-	{
-		const int id = GC.getInfoTypeForString(SPAntiTankClasses[i], true);
-		if(id >= 0)
-			count += player.getUnitClassCountPlusMaking((UnitClassTypes)id);
-	}
-	return count;
-}
-
-// Count once per military turn. Actual hostilities can precede a diplomatic
-// war assessment. Also include city states and barbarians in sight.
-static int CountSPVisibleArmor(const CvPlayer& player)
-{
-	const int armor = GC.getInfoTypeForString("UNITCOMBAT_ARMOR", true);
-	if(armor < 0)
-		return 0;
-	const TeamTypes team = player.getTeam();
-	int count = 0;
-	for(int i = 0; i < MAX_PLAYERS; ++i)
-	{
-		CvPlayer& rival = GET_PLAYER((PlayerTypes)i);
-		if(!rival.isAlive() || !GET_TEAM(team).isAtWar(rival.getTeam()))
-			continue;
-		int index;
-		for(CvUnit* unit = rival.firstUnit(&index); unit; unit = rival.nextUnit(&index))
-		{
-			if(unit->getDomainType() == DOMAIN_LAND && unit->getUnitInfo().GetUnitCombatType() == armor &&
-				!unit->isDelayedDeath() && !unit->isEmbarked() && !unit->isCargo() && unit->plot() &&
-				unit->plot()->isVisible(team, false) && !unit->isInvisible(team, false))
-				++count;
-		}
-	}
-	return count;
-}
+enum SPLandRole { SP_OTHER, SP_LINE, SP_MOBILE, SP_RANGED, SP_ANTIAIR };
 
 static SPLandRole GetSPLandRole(CvUnit& unit, int armor)
 {
@@ -681,8 +622,6 @@ static SPLandRole GetSPLandRole(CvUnit& unit, int armor)
 	// Flak also has a ground attack. Embarking can temporarily disable interception.
 	if(unit.GetAirInterceptRange() > 0 && unit.GetNumInterceptions() > 0 && unit.getInterceptChance() > 0)
 		return SP_ANTIAIR;
-	if(IsSPAntiTank(info))
-		return SP_ANTITANK;
 	if(role == UNITAI_FAST_ATTACK || (role == UNITAI_ATTACK && info.GetUnitAIType(UNITAI_FAST_ATTACK)) ||
 		(armor >= 0 && info.GetUnitCombatType() == armor))
 		return SP_MOBILE;
@@ -1171,8 +1110,6 @@ static SPReplacementBudget::Role SPBuildRole(const CvUnitEntry& info)
 		if(aa >= 0 && info.GetFreePromotions(aa))
 			return Budget::OTHER_LAND;
 	}
-	if(IsSPAntiTank(info))
-		return Budget::ANTI_TANK;
 	const int role = info.GetDefaultUnitAIType();
 	if(role == UNITAI_FAST_ATTACK || (role == UNITAI_ATTACK && info.GetUnitAIType(UNITAI_FAST_ATTACK)))
 		return Budget::MOBILE;
@@ -1193,8 +1130,6 @@ int CvMilitaryAI::GetSPBuildPercent(UnitTypes type, bool threatened, const CvCit
 	const Budget::WarDemand war = GetSPWarDemand();
 	const Budget::Role category = SPBuildRole(*info);
 	const int pct = m_spBudget.Weight(category, threatened, war.pressure);
-	if(category == Budget::ANTI_TANK)
-		return m_spBudget.AntiTankWeight(pct, m_iSPVisibleArmor, SPAntiTankCommitted(*m_pPlayer), threatened);
 	const int now = GC.getGame().getElapsedGameTurns();
 	if(category != Budget::LINE && category != Budget::GUNS)
 		return pct;
@@ -1309,7 +1244,6 @@ void CvMilitaryAI::DoTurn()
 	if(bSmartWar)
 	{
 		PlanSPLandForces(*m_pPlayer, plan);
-		m_iSPVisibleArmor = CountSPVisibleArmor(*m_pPlayer);
 		m_iRecommendedMilitarySize = plan.Target(m_iMandatoryReserveSize, m_iNumLandUnits, m_pPlayer->getNumCities());
 		UpdateSPBudget(plan);
 	}
@@ -3100,8 +3034,6 @@ void CvMilitaryAI::UpdateBaseData()
 	m_iNumAirUnits = 0;
 	m_iNumAntiAirUnits = 0;
 	m_iNumMeleeLandUnits = 0;
-	m_iNumAntiTankLandUnits = 0;
-	m_iSPVisibleArmor = 0;
 	m_iNumNavalUnits = 0;
 	m_iNumLandUnitsInArmies = 0;
 	m_iNumNavalUnitsInArmies = 0;
@@ -3131,8 +3063,6 @@ void CvMilitaryAI::UpdateBaseData()
 			{
 				if(role == SP_ANTIAIR)
 					m_iNumAntiAirUnits++;
-				else if(role == SP_ANTITANK && !m_pPlayer->isHuman())
-					m_iNumAntiTankLandUnits++;
 				else if(role == SP_MOBILE)
 					m_iNumMobileLandUnits++;
 				else if(role == SP_RANGED)
@@ -7044,7 +6974,7 @@ void CvMilitaryAI::LogMilitaryStatus(const SPMilitaryPlan& plan)
 			static bool bHeaderWritten = false;
 			if(!bHeaderWritten)
 			{
-				pDecisions->Msg("turn,player,cities,wars,threat,land,committed,melee,mobile,ranged,aa,reserve,target,land_state,navy,naval_target,naval_state,air,army,strategies,phase,raw_target,fronts,nearby_threat,threatened_cities,opponent_bonus,heavy_losses,falling_back,visible_ranged,visible_mobile,production,net_income,gold,manpower,troop_limit,free_troops,total_troops,anti_tank,visible_armor");
+				pDecisions->Msg("turn,player,cities,wars,threat,land,committed,melee,mobile,ranged,aa,reserve,target,land_state,navy,naval_target,naval_state,air,army,strategies,phase,raw_target,fronts,nearby_threat,threatened_cities,opponent_bonus,heavy_losses,falling_back,visible_ranged,visible_mobile,production,net_income,gold,manpower,troop_limit,free_troops,total_troops");
 				bHeaderWritten = true;
 			}
 
@@ -7058,7 +6988,7 @@ void CvMilitaryAI::LogMilitaryStatus(const SPMilitaryPlan& plan)
 					strategies += m_pAIStrategies->GetEntry(i)->GetType();
 				}
 			}
-			pDecisions->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+			pDecisions->Msg("%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
 				GC.getGame().getGameTurn(), m_pPlayer->GetID(), m_pPlayer->getNumCities(), GetNumberCivsAtWarWith(),
 				m_iTotalThreatWeight, m_iNumLandUnits, m_iNumLandUnitsInArmies, m_iNumMeleeLandUnits,
 				m_iNumMobileLandUnits, m_iNumRangedLandUnits, m_iNumAntiAirUnits, m_iMandatoryReserveSize,
@@ -7066,7 +6996,7 @@ void CvMilitaryAI::LogMilitaryStatus(const SPMilitaryPlan& plan)
 				m_eNavalDefenseState, m_iNumAirUnits, m_eArmyTypeBeingBuilt, strategies.c_str(), plan.Name(), plan.rawTarget,
 				plan.fronts, plan.nearbyThreat, plan.threatenedCities, plan.opponentBonus, (int)plan.heavyLosses, (int)plan.fallingBack,
 				plan.visibleRanged, plan.visibleMobile, plan.production, plan.income, plan.gold, plan.manpower,
-				(int)plan.limitedTroops, plan.freeTroops, plan.totalTroops, m_iNumAntiTankLandUnits, m_iSPVisibleArmor);
+				(int)plan.limitedTroops, plan.freeTroops, plan.totalTroops);
 		}
 
 		// Most threatened city
