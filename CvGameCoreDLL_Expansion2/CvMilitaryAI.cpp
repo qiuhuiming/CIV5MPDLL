@@ -4150,11 +4150,12 @@ int CvMilitaryAI::GetBarbarianCityValue(const CvCity& kCity) const
 }
 
 /// The national reserve is already set. A field decision needs no private assessment of a rival's strength
-bool CvMilitaryAI::IsNeededAtHome()
+/// bUnderWay: for an army that has left. Troops at home that are just moving are at home, too. Before it leaves only idle ones count
+bool CvMilitaryAI::IsNeededAtHome(bool bUnderWay)
 {
 	if(!CvCivArmies::IsActive(*m_pPlayer))
 		return IsNeededForOperation();
-	if(CountFreeLandTroops() < GetMandatoryReserveSize())
+	if(CountFreeLandTroops(bUnderWay) < GetMandatoryReserveSize())
 		return true;
 	const TeamTypes eTeam = m_pPlayer->getTeam();
 	const int iRange = GC.getSP_ARMY_DEFENSE_RANGE();
@@ -4496,7 +4497,7 @@ void CvMilitaryAI::FindArmyTargets(std::vector<ArmyTarget>& vTargets, bool bRaid
 }
 
 /// Operations, field armies and other duties may have taken troops since UpdateBaseData
-int CvMilitaryAI::CountFreeLandTroops() const
+int CvMilitaryAI::CountFreeLandTroops(bool bOnTheMove) const
 {
 	int iUnits = 0;
 	int iLoop;
@@ -4506,7 +4507,7 @@ int CvMilitaryAI::CountFreeLandTroops() const
 		{
 			continue;
 		}
-		if(CvCivArmies::IsFreeToJoin(*pLoopUnit) && !pLoopUnit->isCargo() && !pLoopUnit->isEmbarked())
+		if(CvCivArmies::IsFreeToJoin(*pLoopUnit, bOnTheMove) && !pLoopUnit->isCargo() && !pLoopUnit->isEmbarked())
 		{
 			iUnits++;
 		}
