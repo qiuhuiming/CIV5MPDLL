@@ -3489,7 +3489,6 @@ static bool SPCanRecruit(const CvCity& city, UnitTypes type, SPRecruitRequest re
 		}
 	}
 
-	const bool militia = SPStartsWith(*info, "PROMOTION_MILITIA_COMBAT");
 	const bool fire = SPStartsWith(*info, "PROMOTION_ARCHERY_COMBAT") || SPStartsWith(*info, "PROMOTION_CITY_SIEGE");
 	bool coastal = false;
 	// The old Lua branch tests IsCombatUnit (positive base melee strength)
@@ -3510,8 +3509,8 @@ static bool SPCanRecruit(const CvCity& city, UnitTypes type, SPRecruitRequest re
 			coastal = SPRecruitment::CoastalMajority(cities, coastalCities);
 		}
 	}
-	const bool humanWar = (militia || coastal) && GET_TEAM(player.getTeam()).isAtWarWithHumans();
-	return SPRecruitment::CanAddClass(cities, committed, militia, fire, coastal, humanWar);
+	const bool humanWar = coastal && GET_TEAM(player.getTeam()).isAtWarWithHumans();
+	return SPRecruitment::CanAddClass(cities, committed, fire, coastal, humanWar);
 }
 
 //	--------------------------------------------------------------------------------
