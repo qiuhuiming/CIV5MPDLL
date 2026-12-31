@@ -646,6 +646,29 @@ function test.redirect()
     equal(took, 0, "a vanished city is not a conquest")
 end
 
+-- None of the troops may take a city, so it is up to the king. He counts if he is fit, but not towards the number of troops.
+local function kingAlone(prepare)
+    local first, city = stationarySiege()
+    local other = found(RIVAL, NEXT)
+    put(RIVAL, "WARRIOR", at(6, 0), 9000)
+    for _, unit in ipairs(first.Units) do barb:GetUnitByID(unit):SetHasPromotion(id.PROMOTION_RECON_UNIT, true) end
+    if prepare then prepare(first) end
+    return turn(), city, other
+end
+function test.captor()
+    local k, _, other = kingAlone()
+    equal(k.Strategy, INVADE, "strategy with a king who can take the city")
+    equal(k.TargetCityID, other:GetID(), "switch to the city that the king can take")
+end
+function test.unfit()
+    local k, city = kingAlone(function() heal(king(), math.floor(king():GetMaxHitPoints() * (SET.BARBARIAN_KING_HEALTH_PERCENT - 5) / 100)) end)
+    equal(k.TargetCityID, city:GetID(), "a wounded king takes no other city")
+end
+function test.uncounted()
+    local k = kingAlone(function(first) heal(barb:GetUnitByID(first.Units[1]), 1) end)
+    equal(k.Strategy, GATHER, "the king does not make up for a missing soldier")
+end
+
 -- New damage grants more time. Repeating the same damage after healing does not.
 function test.progress()
     local first, city = stationarySiege()
@@ -2645,7 +2668,7 @@ function test.special()
 end
 
 -- ------------------------------------------------------------------ run them one after the other
-local ORDER = {"release", "birth", "ranks", "gather", "invade", "weak", "raid", "burn", "toll", "losses", "hopeless", "blocked", "redirect", "progress", "king", "careful", "places", "discount", "reinforce", "upgrade", "heal", "bay", "range", "home", "ransom", "warning", "kings", "together", "purge", "orphans", "minor", "kind", "overflow", "grow"}
+local ORDER = {"release", "birth", "ranks", "gather", "invade", "weak", "raid", "burn", "toll", "losses", "hopeless", "blocked", "redirect", "captor", "unfit", "uncounted", "progress", "king", "careful", "places", "discount", "reinforce", "upgrade", "heal", "bay", "range", "home", "ransom", "warning", "kings", "together", "purge", "orphans", "minor", "kind", "overflow", "grow"}
 if GameInfo.BarbarianKings({Type = "BARBARIAN_KING_ROLLO"})() then test, ORDER = fleet, {"invade", "raid", "train", "grow"} end
 for _, which in ipairs(KING_TEST or ORDER) do T.order[#T.order + 1] = which end
 

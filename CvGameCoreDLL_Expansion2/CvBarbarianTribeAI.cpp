@@ -276,6 +276,19 @@ static int Discount(const CvCity& kCity, int iCost)
 }
 
 //	--------------------------------------------------------------------------------
+/// Can this unit walk or sail to a city from where it is?
+static bool CanReach(const CvUnit& kUnit, const CvCity& kCity)
+{
+	return GetWay(kUnit, *kCity.plot())[kUnit.plot()->GetPlotIndex()] >= 0;
+}
+
+//	--------------------------------------------------------------------------------
+static bool CanTakeCities(const CvUnit& kUnit)
+{
+	return kUnit.IsCanAttackWithMove() && !kUnit.isNoCapture();
+}
+
+//	--------------------------------------------------------------------------------
 /// The one of these cities that the troops would take soonest, the march included, or NULL if every siege takes longer than this. The
 /// cities of city-states count as if they fell sooner
 static CvCity* FindCityToTake(const Tribe& kTribe, const Troops& kTroops, const Ways& kWays, const std::vector<CvCity*>& vpCities, int iMinUnits, int iMaxTurns)
@@ -289,13 +302,15 @@ static CvCity* FindCityToTake(const Tribe& kTribe, const Troops& kTroops, const 
 		// The army's path starts in the middle of the column. Stragglers may have no path of their own.
 		if(kTroops.eOrder == Troops::REDIRECT && (int)viUnits.size() >= iMinUnits)
 		{
-			bool bCanCapture = false;
+			// The king can take the city himself if he is as fit as at the start of a campaign, but he does not count as one of the troops
+			const CvUnit& kKing = *FindUnit(kTribe.iUnitID);
+			bool bCanCapture = CanTakeCities(kKing) && !kKing.IsImmobile() && HealthOf(kKing) >= GC.getBARBARIAN_KING_HEALTH_PERCENT() && CanReach(kKing, *pCity);
 			for(size_t j = viUnits.size(); j-- > 0;)
 			{
 				const CvUnit& kUnit = *FindUnit(viUnits[j]);
-				if(GetWay(kUnit, *pCity->plot())[kUnit.plot()->GetPlotIndex()] < 0)
+				if(!CanReach(kUnit, *pCity))
 					viUnits.erase(viUnits.begin() + j);
-				else if(kUnit.IsCanAttackWithMove() && !kUnit.isNoCapture())
+				else if(CanTakeCities(kUnit))
 					bCanCapture = true;
 			}
 			if(!bCanCapture)
