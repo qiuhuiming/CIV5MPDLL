@@ -184,10 +184,9 @@ m_iValue("CvUnit::m_iValue", m_syncArchive)
 
 ## Release Forms and Bit-Width Lines
 
-Both widths build from the same branch; there are no separate 32-bit and 64-bit branches. In this fork
-current work is on `dev` and the default branch is `master`. The 64-bit core has debug and release
-configurations, the 32-bit DLL is release only. Both feed the two distribution forms (A: mods loaded from
-MODS; B: pseudo-DLC built with MultiPlayer ModsPack Maker-SP, merged database + manual InGame Lua mounting).
+Both widths build from the same checkout. The 64-bit core has debug and release configurations, the 32-bit
+DLL is release only. Both feed the two distribution forms (A: mods loaded from MODS; B: pseudo-DLC built with
+MultiPlayer ModsPack Maker-SP, merged database + manual InGame Lua mounting).
 
 - 32-bit is built by `release.cmd` (`release.ps1` -> `tools/build32_clang.py`: clang-cl `-m32`, open
   FireWorks stubs) and ships as `DLL\CvGameCore_Expansion2_x86.openfires.dll`.
@@ -200,7 +199,7 @@ MODS; B: pseudo-DLC built with MultiPlayer ModsPack Maker-SP, merged database + 
 - "VP64" is the old name of the plugin, now "SP64". It survives in some file, folder and variable names
   (`BuildTemp\vp64-kit`); it is not a distribution form and not tied to one deployment.
 - CI: `.github/workflows/build.yml` builds both widths and packs the mod, `build-sp64.yml` only the 64-bit
-  side. Neither starts by itself for `dev`: run them by hand (workflow_dispatch) on the branch.
+  side. Both can be started by hand (workflow_dispatch).
 - Linux and Mac (headless games, no Windows): `sp64/headless/README.md`.
 
 ## Build Instructions
