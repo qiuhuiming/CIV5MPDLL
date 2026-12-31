@@ -377,7 +377,7 @@ INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_TURNS', 10);
 -- 0 = no ships in armies. 1 = ships help an army on land against a city on the coast. 2 = armies also cross the sea.
 INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SHIPS', 2);
 
--- How much of its army a computer player wants of each kind of unit. The DLL knows no kinds: mods name them and set the numbers in these two
+-- How much of its army a computer player wants of each kind of unit. The DLL knows no kinds: mods name them and set the numbers in these
 -- tables. Without rows everything is as before. Humans, city-states and barbarians have no shares.
 -- A city still gives everything that it can train a score. Then it compares the groups of a domain that it can train: the share of a group is its
 -- part of their weights. Units of a group that has less than its share get a higher score and units of a group that has more a lower one. With
@@ -401,6 +401,14 @@ create table if not exists AI_UnitShareGroups (
 create table if not exists AI_UnitShareGroup_Promotions (
 	GroupType text not null references AI_UnitShareGroups(GroupType),
 	PromotionType text not null references UnitPromotions(Type)
+);
+-- What counts for all groups of a domain. A domain without a row has no bonus.
+-- UniqueBonus: while a city can train a unique unit of its civilization, the group of this unit weighs this much more there. Two of them in one
+-- group count once. A unique unit is one that Civilization_UnitClassOverrides gives the civilization instead of the default unit of the class.
+-- A group without a weight gets nothing. The range does not grow with the bonus.
+create table if not exists AI_UnitShareDomains (
+	Domain text primary key not null references Domains(Type),
+	UniqueBonus integer not null default 0						-- from 0 to 10000
 );
 -- For all groups. A smaller range pulls harder, also below the share.
 INSERT INTO Defines(Name, Value) VALUES('AI_UNIT_SHARE_RANGE_PERCENT', 5);

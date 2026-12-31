@@ -3,7 +3,7 @@
 #include <climits>
 #include <vector>
 
-// The arithmetic behind the table AI_UnitShareGroups, which NewTableChanges.sql explains.
+// The arithmetic behind the tables AI_UnitShareGroups and AI_UnitShareDomains, which NewTableChanges.sql explains.
 // Without game types, so that sp64/server/tests/core/unit_shares.cpp can test it alone. Whole numbers only: all computers must agree.
 namespace CvUnitShareRule
 {
@@ -28,6 +28,7 @@ namespace CvUnitShareRule
 		int iGroup;
 		bool bAsked;	// an operation or an army asks for this type
 		int iScore;
+		bool bUnique;	// the civilization's own unique unit
 	};
 
 	// Sums over one domain
@@ -60,8 +61,10 @@ namespace CvUnitShareRule
 		return iFactor > iFloor ? iFactor : iFloor;
 	}
 
-	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain
-	inline void Reweight(const std::vector<Group>& aGroups, const Count& kCount, int iRange, int iFloor, std::vector<Candidate>& aCandidates)
+	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain.
+	// aiUniqueBonus is by domain
+	inline void Reweight(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, int iRange, int iFloor,
+		std::vector<Candidate>& aCandidates)
 	{
 		const Compared kNone = {0, 0, 0, 0, 0};
 		std::vector<Compared> aCompared(kCount.aiDomain.size(), kNone);
@@ -69,6 +72,18 @@ namespace CvUnitShareRule
 		{
 			if(aGroups[i].iDomain >= 0 && aGroups[i].iWeight > 0)
 				aCompared[aGroups[i].iDomain].iTable += aGroups[i].iWeight;
+		}
+
+		// From here on a group weighs more if the city can train an own unique unit of it, and only once
+		std::vector<bool> abUnique(aGroups.size(), false);
+		for(size_t i = 0; i < aCandidates.size(); ++i)
+		{
+			const int iGroup = aCandidates[i].iGroup;
+			Group& g = aGroups[iGroup];
+			if(!aCandidates[i].bUnique || abUnique[iGroup] || g.iWeight < 0)
+				continue;
+			abUnique[iGroup] = true;
+			g.iWeight += aiUniqueBonus[g.iDomain];
 		}
 
 		// Only groups that the city can train are compared, each with those of its own domain

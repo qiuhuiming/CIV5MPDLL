@@ -1985,7 +1985,8 @@ void CvCityStrategyAI::ReweightByUnitShares()
 		const bool bAsked = kItem.m_eBuildableType == CITY_BUILDABLE_UNIT_FOR_OPERATION || kItem.m_eBuildableType == CITY_BUILDABLE_UNIT_FOR_ARMY;
 		if(!bAsked && kItem.m_eBuildableType != CITY_BUILDABLE_UNIT)
 			continue;
-		const CvUnitShareRule::Candidate kCandidate = {CvUnitShares::GetGroup(kPlayer, (UnitTypes)kItem.m_iIndex), bAsked, m_Buildables.GetWeight(iI)};
+		const UnitTypes eUnit = (UnitTypes)kItem.m_iIndex;
+		const CvUnitShareRule::Candidate kCandidate = {CvUnitShares::GetGroup(kPlayer, eUnit), bAsked, m_Buildables.GetWeight(iI), CvUnitShares::IsUnique(kPlayer, eUnit)};
 		if(kCandidate.iGroup < 0 || kCandidate.iScore <= 0)
 			continue;
 		aCandidates.push_back(kCandidate);

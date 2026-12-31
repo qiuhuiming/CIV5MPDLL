@@ -1,6 +1,7 @@
 -- Army shares with rows of its own instead of Super Power's. New promotions without effects mark the kinds of units.
 DELETE FROM AI_UnitShareGroup_Promotions;
 DELETE FROM AI_UnitShareGroups;
+DELETE FROM AI_UnitShareDomains;
 INSERT INTO UnitPromotions(Type, CannotBeChosen) VALUES ('PROMOTION_TEST_FOOT', 1), ('PROMOTION_TEST_HORSE', 1), ('PROMOTION_TEST_MILITIA', 1);
 INSERT INTO Unit_FreePromotions(UnitType, PromotionType) VALUES
 	('UNIT_SWORDSMAN', 'PROMOTION_TEST_FOOT'),
@@ -18,6 +19,12 @@ INSERT INTO AI_UnitShareGroup_Promotions(GroupType, PromotionType) VALUES
 	('Horse', 'PROMOTION_TEST_HORSE'),
 	('Militia', 'PROMOTION_TEST_MILITIA');
 UPDATE Defines SET Value = 20 WHERE Name = 'AI_UNIT_SHARE_RANGE_PERCENT';
+-- The unique unit of every civilization is a ballista that needs oil and belongs to Horse. A city that can train it wants 50 and 50 percent.
+DELETE FROM Civilization_UnitClassOverrides WHERE UnitClassType = 'UNITCLASS_CATAPULT';
+INSERT INTO Civilization_UnitClassOverrides(CivilizationType, UnitClassType, UnitType) SELECT Type, 'UNITCLASS_CATAPULT', 'UNIT_ROMAN_BALLISTA' FROM Civilizations;
+INSERT INTO Unit_ResourceQuantityRequirements(UnitType, ResourceType, Cost) VALUES ('UNIT_ROMAN_BALLISTA', 'RESOURCE_OIL', 1);
+INSERT INTO Unit_FreePromotions(UnitType, PromotionType) VALUES ('UNIT_ROMAN_BALLISTA', 'PROMOTION_TEST_HORSE');
+INSERT INTO AI_UnitShareDomains(Domain, UniqueBonus) VALUES ('DOMAIN_LAND', 1);
 -- Wrong rows and numbers do nothing. CustomMods.log names each of them and says why.
 INSERT INTO AI_UnitShareGroups(GroupType, Domain, Weight, HardMaxPercent) VALUES
 	('Nowhere', 'DOMAIN_NOWHERE', 10, NULL),
@@ -27,3 +34,7 @@ INSERT INTO AI_UnitShareGroups(GroupType, Domain, Weight, HardMaxPercent) VALUES
 INSERT INTO AI_UnitShareGroup_Promotions(GroupType, PromotionType) VALUES
 	('Nobody', 'PROMOTION_TEST_FOOT'),
 	('Foot', 'PROMOTION_NOBODY');
+INSERT INTO AI_UnitShareDomains(Domain, UniqueBonus) VALUES
+	('DOMAIN_NOWHERE', 5),
+	('DOMAIN_AIR', -1),
+	('DOMAIN_SEA', 10001);
