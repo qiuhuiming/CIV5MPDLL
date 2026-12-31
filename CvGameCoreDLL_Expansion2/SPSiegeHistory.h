@@ -6,10 +6,11 @@ struct SPSiegeRecord
 {
 	int plot, owner, acquired;
 	int lastAttack, beforeHP, melee, checked, stalls, pause;
+	int advanced; // the turn in which the attack of the turn before had made progress, or -1
 
 	void Clear()
 	{
-		plot = owner = acquired = lastAttack = checked = pause = -1;
+		plot = owner = acquired = lastAttack = checked = pause = advanced = -1;
 		beforeHP = melee = stalls = 0;
 	}
 
@@ -18,9 +19,13 @@ struct SPSiegeRecord
 		return pause >= 0 && pause <= now && now - pause < 3;
 	}
 
-	// Only last turn's attack on this same, still visible city counts.
+	// Only last turn's attack on this same, still visible city counts. Once this
+	// turn's attack has begun, the answer is the one settled by its first shot:
+	// diplomacy asks before and after the shots of a turn.
 	bool Advanced(int now, int hp, int maximum) const
 	{
+		if(lastAttack == now)
+			return advanced == now;
 		return lastAttack >= 0 && lastAttack == now - 1 && maximum > 0 &&
 			(beforeHP - hp) * 12 >= maximum;
 	}
@@ -53,12 +58,13 @@ struct SPSiegeRecord
 
 	// Called at mission dispatch, never just for a plan, a queue or a volley
 	// which was cancelled because the target had changed hands.
-	bool Launch(int now, int hp, bool close)
+	bool Launch(int now, int hp, int maximum, bool close)
 	{
 		if(now != lastAttack)
 		{
 			if(lastAttack != now - 1)
 				stalls = 0;
+			advanced = Advanced(now, hp, maximum) ? now : -1;
 			beforeHP = hp;
 			lastAttack = now;
 			melee = 0;

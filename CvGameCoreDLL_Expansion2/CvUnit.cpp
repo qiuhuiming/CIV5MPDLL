@@ -20894,7 +20894,13 @@ void CvUnit::changeAttackModifier(int iValue)
 int CvUnit::getDefenseModifier() const
 {
 	VALIDATE_OBJECT
-	return m_iDefenseModifier + GetPerKillDefenseBonusPercent() + GetGiveDefenseModToUnit();
+	return GetOwnDefenseModifier() + GetGiveDefenseModToUnit();
+}
+
+// Field-army previews may use a visible unit's own modifiers without scanning for hidden aura sources.
+int CvUnit::GetOwnDefenseModifier() const
+{
+	return m_iDefenseModifier + GetPerKillDefenseBonusPercent();
 }
 
 //	--------------------------------------------------------------------------------
@@ -30724,6 +30730,11 @@ void CvUnit::GetMovablePlotListOpt(vector<CvPlot*>& plotData, CvPlot* plotTarget
 {
 	VALIDATE_OBJECT
 	CvAStarNode* pNode;
+	const bool spUnit = SP_SMART_WAR_AI_ON && !plotTarget->isCity() &&
+		GET_PLAYER(getOwner()).isMajorCiv() && !GET_PLAYER(getOwner()).isHuman();
+	// Moving resets setup. Leave enough movement to pay the actual setup
+	// cost and still shoot, including any promotion adjustment.
+	const int setup = isMustSetUpToRangedAttack() ? (spUnit ? GC.getMOVE_DENOMINATOR() * GetSetUpCostModifier() / 100 : 1) : 0;
 	int xVariance = max(abs((getX() - plotTarget->getX()) / 2), 1);
 	int yVariance = max(abs((getY() - plotTarget->getY()) / 2), 1);
 	int xMin = min(getX(), plotTarget->getX()) - yVariance;
@@ -30738,6 +30749,9 @@ void CvUnit::GetMovablePlotListOpt(vector<CvPlot*>& plotData, CvPlot* plotTarget
 			if (GC.getMap().isPlot(iDX, iDY))
 			{
 				CvPlot* currentPlot = GC.getMap().plotCheckInvalid(iDX, iDY);
+
+				if (!currentPlot || (spUnit && !currentPlot->isVisible(getTeam(), false)))
+					continue;
 
 				if (currentPlot->isUnit())
 				{
@@ -30769,7 +30783,7 @@ void CvUnit::GetMovablePlotListOpt(vector<CvPlot*>& plotData, CvPlot* plotTarget
 							}
 							if (pNode)
 							{
-								if (pNode->m_iData2 == 1 && pNode->m_iData1 > (isMustSetUpToRangedAttack() ? 1 : 0))
+								if (pNode->m_iData2 == 1 && pNode->m_iData1 > setup)
 								{
 									plotData.push_back(currentPlot);
 

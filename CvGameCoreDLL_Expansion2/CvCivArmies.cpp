@@ -140,7 +140,10 @@ static CvCivArmy::EndReason ReviewWar(CvCivArmy& kArmy, const CvPlayer& kPlayer,
 		!kCity.plot()->isVisible(kPlayer.getTeam()) || kCity.getOriginalOwner() != kPlayer.GetID()))
 		return CvCivArmy::END_LOSSES;
 
-	if(kMilitary.IsNeededAtHome())
+	// The city that it set out from has fallen: do not wait for a second alarm
+	if(kArmy.iHomeCityID >= 0 && kPlayer.getCity(kArmy.iHomeCityID) == NULL)
+		return CvCivArmy::END_HOME;
+	if(kMilitary.IsNeededAtHome(true))
 	{
 		const int iTurn = GC.getGame().getGameTurn();
 		if(kArmy.iLastHomeAlarm >= 0 && kArmy.iLastHomeAlarm == iTurn - 1)
@@ -483,13 +486,14 @@ bool CvCivArmies::IsCommanded(const CvUnit& kUnit)
 /// Could this unit join a field army of its owner? It is alive, it fights on land or at sea and is not bound to its place, and nobody else gives
 /// it orders: no field army, no army of an operation and no province. Start and Reinforce take nobody else. Whether its owner may have armies at
 /// all is not asked here (IsActive)
-bool CvCivArmies::IsFreeToJoin(const CvUnit& kUnit)
+/// bOnTheMove: also a unit that has not finished its last move. It cannot join now, but it is still at home
+bool CvCivArmies::IsFreeToJoin(const CvUnit& kUnit, bool bOnTheMove)
 {
 	if(kUnit.isDelayedDeath() || kUnit.plot() == NULL)
 		return false;
 	if(!kUnit.IsCombatUnit() || kUnit.IsImmobile() || (kUnit.getDomainType() != DOMAIN_LAND && kUnit.getDomainType() != DOMAIN_SEA))
 		return false;
-	return !IsCommanded(kUnit) && !HasOtherOrders(kUnit) && !HasPendingMission(kUnit);
+	return !IsCommanded(kUnit) && !HasOtherOrders(kUnit) && (bOnTheMove || !HasPendingMission(kUnit));
 }
 
 //	--------------------------------------------------------------------------------
@@ -501,7 +505,8 @@ bool CvCivArmies::DoTurn()
 {
 	if(m_bActing)
 		return false;
-	if(!HasWork())
+	// Guard the shared field-army module here too, including after loading a save with Smart War off.
+	if(!m_pPlayer || !IsActive(*m_pPlayer) || !HasWork())
 		return true;
 	m_bActing = true;
 	bool bDone = FieldArmy::DoTurn(*this);

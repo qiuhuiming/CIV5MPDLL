@@ -11,13 +11,13 @@ def verify_roles(run):
     fixture = next((r for r in rows if r['turn'] == '0' and r['player'] == '1'), None)
     if fixture is None:
         raise ValueError('missing the first AI decision on turn zero')
-    expected = dict(land=13, melee=4, mobile=2, ranged=1, aa=3, anti_tank=3)
+    expected = dict(land=13, melee=7, mobile=2, ranged=1, aa=3)
     counts = {k: int(fixture[k]) for k in expected}
     if counts != expected:
         raise ValueError(f'wrong land roles: {counts}, expected {expected}')
     for row in rows:
         land, committed, reserve, target = (int(row[k]) for k in ('land', 'committed', 'reserve', 'target'))
-        if sum(int(row[k]) for k in ('melee', 'mobile', 'ranged', 'aa', 'anti_tank')) != land:
+        if sum(int(row[k]) for k in ('melee', 'mobile', 'ranged', 'aa')) != land:
             raise ValueError(f'missing or double-counted land unit: {row}')
         raw = int(row['raw_target'])
         if not 0 <= committed <= land or not reserve <= target <= raw or raw <= reserve:

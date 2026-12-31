@@ -15,7 +15,6 @@ int main()
 	Budget b;
 	b.Reset();
 	assert(b.Weight(Budget::LINE, true, 4) == 100);
-	assert(b.AntiTankWeight(100, 5, 0, false) == 100);
 	b.regular = 32;
 	b.marked = 500;
 	b.fronts = 2;
@@ -34,33 +33,11 @@ int main()
 
 	b.cities = 3;
 	b.lastUpdate = 10;
-	b.land = 24;
-	b.target = 30;
-	// Two in reserve, three more for six visible tanks, six at most.
-	assert(b.AntiTankWeight(100, 0, 1, false) == 75);
-	assert(b.AntiTankWeight(100, 0, 2, false) == 45);
-	assert(b.AntiTankWeight(100, 6, 2, false) == 125);
-	assert(b.AntiTankWeight(100, 6, 5, false) == 45);
-	assert(b.AntiTankWeight(100, 6, 6, false) == 10);
-	assert(b.AntiTankWeight(100, 80, 6, false) == 45);
-	assert(b.AntiTankWeight(100, 0, 9, true) == 35);
-	assert(b.AntiTankWeight(0, 6, 0, true) == 0);
-	assert(b.Weight(Budget::ANTI_TANK, false, 3) < b.Weight(Budget::LINE, false, 3));
-	for(int land = 0; land <= 60; ++land)
-	{
-		b.land = land;
-		for(int armor = 0; armor <= 20; ++armor)
-			for(int have = 0; have <= land + 5; ++have)
-			{
-				const int pct = b.AntiTankWeight(135, armor, have, false);
-				assert(pct > 0 && pct >= b.AntiTankWeight(135, armor, have + 1, false));
-				assert(pct <= b.AntiTankWeight(135, armor + 1, have, false));
-			}
-	}
 	b.land = 6;
 	b.target = 12;
-	assert(b.Weight(Budget::LINE, false, 3) > b.Weight(Budget::MOBILE, false, 3));
-	assert(b.Weight(Budget::GUNS, false, 3) > 100);
+	// No land arm comes before another here. AI_UnitShareGroups decides about that
+	assert(b.Weight(Budget::LINE, false, 3) == 155);
+	assert(b.Weight(Budget::MOBILE, false, 3) == 155 && b.Weight(Budget::GUNS, false, 3) == 155);
 	b.land = 18;
 	assert(b.Weight(Budget::LINE, false, 1) == 75);
 	assert(b.Weight(Budget::LINE, false, 3) > 100);

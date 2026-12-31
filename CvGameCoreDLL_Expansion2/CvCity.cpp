@@ -19742,6 +19742,51 @@ void CvCity::pushOrder(OrderTypes eOrder, int iData1, int iData2, bool bSave, bo
 
 
 //	--------------------------------------------------------------------------------
+static bool SPTracksRecruits(const CvPlayer& owner)
+{
+	return SP_SMART_WAR_AI_ON && owner.isMajorCiv() && !owner.isHuman();
+}
+
+// Preserve CityTrained and city auras for every player. Only Smart War
+// validates deliveries for replacement credit. Faith also needs a fresh
+// pointer for religion setup because a hook can delete the unit.
+static CvUnit* FinishCityTraining(CvPlayer& owner, int cityID, int unitID, YieldTypes payment)
+{
+	const bool gold = payment == YIELD_GOLD;
+	const bool faith = payment == YIELD_FAITH;
+#if defined(MOD_EVENTS_CITY)
+	if(MOD_EVENTS_CITY)
+	{
+		GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, owner.GetID(), cityID, unitID, gold, faith);
+	}
+	else
+#endif
+	{
+		ICvEngineScriptSystem1* script = gDLL->GetScriptSystem();
+		if(script)
+		{
+			CvLuaArgsHandle args;
+			args->Push(owner.GetID());
+			args->Push(cityID);
+			args->Push(unitID);
+			args->Push(gold);
+			args->Push(faith);
+			bool result;
+			LuaSupport::CallHook(script, "CityTrained", args.get(), result);
+		}
+	}
+
+	BuildingCityAura::OnCityCompletion(owner, cityID);
+	if(!SPTracksRecruits(owner))
+		return faith ? owner.getUnit(unitID) : NULL;
+
+	CvUnit* unit = owner.getUnit(unitID);
+	if(!unit || unit->getOwner() != owner.GetID() || unit->isDelayedDeath() || unit->IsDead())
+		return NULL;
+	owner.GetMilitaryAI()->RecordSPRecruit(*unit, payment != NO_YIELD);
+	return unit;
+}
+
 void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 {
 	VALIDATE_OBJECT
@@ -19837,31 +19882,10 @@ void CvCity::popOrder(int iNum, bool bFinish, bool bChoose)
 			
 			if(iResult != FFreeList::INVALID_INDEX)
 			{
-				if(!bLaborPower)
-				{
-#if defined(MOD_EVENTS_CITY)
-				if (MOD_EVENTS_CITY) {
-					GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), iResult, false, false);
-				} else {
-#endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem) 
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(GET_PLAYER(getOwner()).getUnit(iResult)->GetID()); // This is probably just iResult
-					args->Push(false); // bGold
-					args->Push(false); // bFaith/bCulture
-
-					bool bResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
-				}
-#if defined(MOD_EVENTS_CITY)
-				}
-#endif
-				}
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+				if(bLaborPower)
+					BuildingCityAura::OnCityCompletion(kOwner, GetID());
+				else
+					FinishCityTraining(kOwner, GetID(), iResult, NO_YIELD);
 
 				iProductionNeeded = bLaborPower && !bTrained ? 0 : getProductionNeeded(eTrainUnit) * 100;
 
@@ -20668,8 +20692,6 @@ int CvCity::CreateUnit(UnitTypes eUnitType, bool bIsGold, bool bIsFaith, UnitAIT
 		}
 		
 	}
-	if(SP_SMART_WAR_AI_ON)
-		thisPlayer.GetMilitaryAI()->RecordSPRecruit(*pUnit, bIsGold || bIsFaith);
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 	// Chronicle: count units actually trained in a province (purchases excluded).
@@ -21561,28 +21583,7 @@ bool CvCity::PurchaseWithGold(UnitTypes eUnitType, BuildingTypes eBuildingType, 
 				pUnit->setMoves(0);
 			}
 
-#if defined(MOD_EVENTS_CITY)
-			if (MOD_EVENTS_CITY) {
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), true, false);
-			} else {
-#endif
-			ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-			if (pkScriptSystem)
-			{
-				CvLuaArgsHandle args;
-				args->Push(getOwner());
-				args->Push(GetID());
-				args->Push(pUnit->GetID());
-				args->Push(true); // bGold
-				args->Push(false); // bFaith/bCulture
-
-				bool bScriptResult;
-				LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bScriptResult);
-			}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-			BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+			FinishCityTraining(kPlayer, GetID(), iResult, YIELD_GOLD);
 		}
 	}
 	else if(eBuildingType >= 0)
@@ -21720,28 +21721,14 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 			}
 #endif
 
-#if defined(MOD_EVENTS_CITY)
-			if (MOD_EVENTS_CITY) {
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), false, true);
-			} else {
-#endif
-			ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-			if (pkScriptSystem) 
+			pUnit = FinishCityTraining(kPlayer, GetID(), iResult, YIELD_FAITH);
+			if(!pUnit)
 			{
-				CvLuaArgsHandle args;
-				args->Push(getOwner());
-				args->Push(GetID());
-				args->Push(pUnit->GetID());
-				args->Push(false); // bGold
-				args->Push(true); // bFaith/bCulture
-
-				bool bResult;
-				LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
+				// Legacy purchases still cost faith if CityTrained culled the unit.
+				if(!SPTracksRecruits(kPlayer))
+					kPlayer.ChangeFaith(-iFaithCost);
+				return;
 			}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-				BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
 
 			// Prophets are always of the religion the player founded
 			ReligionTypes eReligion;
@@ -21922,29 +21909,7 @@ void CvCity::Purchase(UnitTypes eUnitType, BuildingTypes eBuildingType, ProjectT
 			}
 #endif
 
-#if defined(MOD_EVENTS_CITY)
-			if (MOD_EVENTS_CITY) {
-				GAMEEVENTINVOKE_HOOK(GAMEEVENT_CityTrained, getOwner(), GetID(), pUnit->GetID(), false, false);
-			}
-			else {
-#endif
-				ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-				if (pkScriptSystem)
-				{
-					CvLuaArgsHandle args;
-					args->Push(getOwner());
-					args->Push(GetID());
-					args->Push(pUnit->GetID());
-					args->Push(false); // bGold
-					args->Push(false); // bFaith/bCulture
-
-					bool bResult;
-					LuaSupport::CallHook(pkScriptSystem, "CityTrained", args.get(), bResult);
-				}
-#if defined(MOD_EVENTS_CITY)
-			}
-#endif
-					BuildingCityAura::OnCityCompletion(GET_PLAYER(getOwner()), GetID());
+			FinishCityTraining(kPlayer, GetID(), iResult, YIELD_CULTURE);
 
 			kPlayer.changeJONSCulture(-iCultureCost);
 		}

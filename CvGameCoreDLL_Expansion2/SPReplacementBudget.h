@@ -86,7 +86,7 @@ struct SPReplacementBudget
 
 	// Percent of the existing legal build score, after affordability,
 	// promotion, personality and existing early/critical defence weights.
-	enum Role { LINE, GUNS, MOBILE, OTHER_LAND, SHIP, PLANE, ANTI_TANK };
+	enum Role { LINE, GUNS, MOBILE, OTHER_LAND, SHIP, PLANE };
 	int Weight(Role role, bool threatened, int pressure) const
 	{
 		if(lastUpdate < 0 || cities <= 0)
@@ -109,40 +109,11 @@ struct SPReplacementBudget
 		}
 		else if(role == PLANE)
 			pct = air * 4 > land + navy ? 90 : 120;
-		else if(role == LINE && (line * 3 < land || line < cities))
-			pct += 35;
-		else if(role == GUNS && guns * 3 < land)
-			pct += 25;
-		else if(role == MOBILE && line * 3 < land)
-			pct -= 15;
 		if(shortage && !crisis)
 			pct = needed ? 95 : 65;
 		if(!needed && !crisis && pressure < 2 && land > target + cities && role != SHIP && role != PLANE)
 			pct = 75;
 		return pct;
-	}
-
-	// Keep a small reserve even without contact. Seek another counter for
-	// each pair of visible armor, up to about a quarter of the land force.
-	// This is a soft target: a city without iron may have no other defender.
-	int AntiTankWeight(int pct, int armor, int have, bool threatened) const
-	{
-		if(pct <= 0 || lastUpdate < 0 || cities <= 0)
-			return pct;
-		const int reserve = land / 12;
-		const int ceiling = land > 0 ? (land + 3) / 4 : 1;
-		const int demand = reserve + (armor + 1) / 2;
-		const int goal = demand < ceiling ? demand : ceiling;
-		int scale;
-		if(have < goal)
-			scale = armor > 0 ? 125 : 75;
-		else if(have == goal)
-			scale = 45;
-		else
-			scale = have >= ceiling ? 10 : 25;
-		if((threatened || emergency) && scale < 35)
-			scale = 35;
-		return (pct * scale + 50) / 100;
 	}
 
 	// Derived from the existing five-turn ledgers. No new save state.

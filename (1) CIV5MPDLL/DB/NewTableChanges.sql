@@ -377,6 +377,43 @@ INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_RAID_TURNS', 10);
 -- 0 = no ships in armies. 1 = ships help an army on land against a city on the coast. 2 = armies also cross the sea.
 INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SHIPS', 2);
 
+-- How much of its army a computer player wants of each kind of unit. The DLL knows no kinds: mods name them and set the numbers in these
+-- tables. Without rows everything is as before. Humans, city-states and barbarians have no shares.
+-- A city still gives everything that it can train a score. Then it compares the groups of a domain that it can train: the share of a group is its
+-- part of their weights. Units of a group that has less than its share get a higher score and units of a group that has more a lower one. With
+-- AI_UNIT_SHARE_RANGE_PERCENT percentage points too much they keep AI_UNIT_SHARE_FLOOR_PERCENT percent of it, and never less.
+-- So a weight says what to train first. It is no promise and forbids nothing. The hard maximum does: the computer neither trains nor buys more
+-- units of this group. Upgrades, gifts and captured units are always allowed. For both count the units that the player has and those that its
+-- other cities train.
+--   Only the proportion of the weights counts: 10, 10 and 5 do the same as 40, 40 and 20. Both mean 40, 40 and 20 percent.
+--   Only a limit, for example for tanks: fill HardMaxPercent and leave Weight empty.
+--   A weight alone does nothing. Two groups or more need one, because a city compares them with each other.
+--   The range is a part of all weights of the domain in this table. A city that can train only groups with half of them has twice the range.
+--   Units without a common promotion: give them a new one without effects as a mark.
+-- Wrong rows and numbers are left out, and CustomMods.log says why.
+create table if not exists AI_UnitShareGroups (
+	GroupType text primary key not null,						-- any name
+	Domain text not null references Domains(Type),				-- only units of this domain, and compared only with them
+	Weight integer default null,								-- from 0 to 10000
+	HardMaxPercent integer default null							-- of all units of the domain that can fight, also those without a group
+);
+-- A unit belongs to a group if its type starts with one of the promotions (Unit_FreePromotions). The first group of the table that fits counts.
+create table if not exists AI_UnitShareGroup_Promotions (
+	GroupType text not null references AI_UnitShareGroups(GroupType),
+	PromotionType text not null references UnitPromotions(Type)
+);
+-- What counts for all groups of a domain. A domain without a row has no bonus.
+-- UniqueBonus: while a city can train a unique unit of its civilization, the group of this unit weighs this much more there. Two of them in one
+-- group count once. A unique unit is one that Civilization_UnitClassOverrides gives the civilization instead of the default unit of the class.
+-- A group without a weight gets nothing. The range does not grow with the bonus.
+create table if not exists AI_UnitShareDomains (
+	Domain text primary key not null references Domains(Type),
+	UniqueBonus integer not null default 0						-- from 0 to 10000
+);
+-- For all groups. A smaller range pulls harder, also below the share.
+INSERT INTO Defines(Name, Value) VALUES('AI_UNIT_SHARE_RANGE_PERCENT', 5);
+INSERT INTO Defines(Name, Value) VALUES('AI_UNIT_SHARE_FLOOR_PERCENT', 25);
+
 -- What kings can do. Nothing here is limited to them.
 -- Base combat strength grows by this percentage of the summed base strength of all visible enemy units within this range.
 ALTER TABLE UnitPromotions ADD NearbyEnemyStrengthPercent INTEGER DEFAULT 0;

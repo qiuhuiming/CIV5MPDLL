@@ -10,6 +10,7 @@
 #include "CvUnitProductionAI.h"
 #include "CvGameCoreUtils.h"
 #include "CvInfosSerializationHelper.h"
+#include "CvUnitShares.h"
 // include this after all other headers
 #include "LintFree.h"
 #if defined(MOD_AI_SMART_V3)
@@ -253,6 +254,12 @@ UnitTypes CvUnitProductionAI::RecommendUnit(UnitAITypes eUnitAIType)
 			// Make sure it matches the requested unit AI type first: this is a cheap array
 			// lookup, whereas canTrain() below runs the full requirement/Lua checks
 			if(eUnitAIType != NO_UNITAI && !pkUnitInfo->GetUnitAIType(eUnitAIType))
+			{
+				continue;
+			}
+
+			// With enough units of its kind in the army, recommend another one for the job
+			if(CvUnitShares::IsFull(GET_PLAYER(m_pCity->getOwner()), eUnit))
 			{
 				continue;
 			}

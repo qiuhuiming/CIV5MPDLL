@@ -73,6 +73,8 @@ local function see(center, distance, stay)
         if not stay then p:ChangeVisibilityCount(hero:GetTeam(), -1, -1, true, true) end
     end end
 end
+-- They know the city and the land on the way to it. With the new war AI (SP_SMART_WAR_AI) an army only takes a way that its owner knows
+local function explore() see(KING, 12) end
 local function theKing() return Game.GetBarbarianKings()[1] end
 local function owner(p) return p:IsCity() and p:GetPlotCity():GetOwner() or -1 end
 local ARMY = {{"LONGSWORDSMAN", 7}, {"TREBUCHET", 4}, {"PIKEMAN", 3}}
@@ -85,17 +87,17 @@ end
 
 -- ---------------------------------------------------------------- the scenes. Each begins when the king has his city
 local scene = {}
-function scene.take() garrisons(); troops(HERO, CAPITAL, ARMY); see(KING, 3) end
+function scene.take() garrisons(); troops(HERO, CAPITAL, ARMY); explore() end
 function scene.unknown() garrisons(); troops(HERO, CAPITAL, ARMY) end
 -- The land is known, and the city came later
 function scene.old() garrisons(); troops(HERO, CAPITAL, ARMY) end
-function scene.strong() garrisons(); troops(HERO, CAPITAL, ARMY); troops(BARB, KING, {{"LONGSWORDSMAN", 12}}, theKing().Tribe); see(KING, 6, true) end
+function scene.strong() garrisons(); troops(HERO, CAPITAL, ARMY); troops(BARB, KING, {{"LONGSWORDSMAN", 12}}, theKing().Tribe); explore(); see(KING, 6, true) end
 -- Too few to go: with their guards at home nobody is left for a siege
-function scene.few() garrisons(); troops(HERO, CAPITAL, {{"LONGSWORDSMAN", 2}, {"TREBUCHET", 1}}); see(KING, 3) end
-function scene.small() garrisons(); troops(HERO, CAPITAL, {{"LONGSWORDSMAN", 5}, {"TREBUCHET", 3}}); see(KING, 3) end
+function scene.few() garrisons(); troops(HERO, CAPITAL, {{"LONGSWORDSMAN", 2}, {"TREBUCHET", 1}}); explore() end
+function scene.small() garrisons(); troops(HERO, CAPITAL, {{"LONGSWORDSMAN", 5}, {"TREBUCHET", 3}}); explore() end
 -- A war that he is losing comes first, and one that begins on the way calls the army back
-function scene.war() garrisons(); troops(HERO, CAPITAL, ARMY); see(KING, 3); war("LONGSWORDSMAN", 14) end
-function scene.called() garrisons(); troops(HERO, CAPITAL, ARMY); see(KING, 3); S.later = {[2] = function() war("LONGSWORDSMAN", 14) end} end
+function scene.war() garrisons(); troops(HERO, CAPITAL, ARMY); explore(); war("LONGSWORDSMAN", 14) end
+function scene.called() garrisons(); troops(HERO, CAPITAL, ARMY); explore(); S.later = {[2] = function() war("LONGSWORDSMAN", 9) end} end
 -- Raging Barbarians: his tribe took a city of theirs and holds it. The victor of his own city gets both
 function scene.raging()
     Game.SetOption(GameOptionTypes.GAMEOPTION_RAGING_BARBARIANS, true)
@@ -104,17 +106,17 @@ function scene.raging()
     city:SetPopulation(4, true)
     put(BARB, "BARBARIAN_WARRIOR", ring(HELD, 1)[1], theKing().Tribe):SetXY(HELD:GetX(), HELD:GetY())
     assert(owner(HELD) == BARB, "his tribe did not take the city")
-    troops(HERO, CAPITAL, ARMY); see(KING, 3); see(HELD, 2)
+    troops(HERO, CAPITAL, ARMY); explore(); see(HELD, 2)
 end
 -- The city burns or falls to somebody else while they march
-function scene.gone() garrisons(); troops(HERO, CAPITAL, ARMY); see(KING, 3); S.later = {[3] = function() Players[BYSTANDER]:AcquireCity(KING:GetPlotCity(), true, false) end} end
+function scene.gone() garrisons(); troops(HERO, CAPITAL, ARMY); explore(); S.later = {[3] = function() Players[BYSTANDER]:AcquireCity(KING:GetPlotCity(), true, false) end} end
 -- Only a landing could reach him: there is also water in the east, because the map goes around
 function scene.sea(weak)
     garrisons()
     Teams[hero:GetTeam()]:SetHasTech(id.TECH_OPTICS, true)
     for dx = 1, 17 do for dy = 0, H - 1 - Y do if dx <= 9 or dx >= 16 then bare(at(dx, dy), true) end end end
     Map.RecalculateAreas()
-    troops(HERO, CAPITAL, weak and ARMY or {{"RIFLEMAN", 7}, {"CANNON", 4}, {"PIKEMAN", 3}}); see(KING, 3)
+    troops(HERO, CAPITAL, weak and ARMY or {{"RIFLEMAN", 7}, {"CANNON", 4}, {"PIKEMAN", 3}}); explore()
     local count = 0
     for dx = 8, 9 do for dy = 0, 8 do if count < 9 and at(dx, dy):GetNumUnits() == 0 then count = count + 1; put(HERO, count % 2 == 0 and "FRIGATE" or "TRIREME", at(dx, dy)) end end end
 end
@@ -127,7 +129,7 @@ local function dig(wet)
     Teams[hero:GetTeam()]:SetHasTech(id.TECH_OPTICS, true)
     for dx = 1, 9 do for dy = 0, H - 1 - Y do if wet(dx, dy) then bare(at(dx, dy), true) end end end
     Map.RecalculateAreas()
-    troops(HERO, CAPITAL, ARMY); see(KING, 3)
+    troops(HERO, CAPITAL, ARMY); explore()
 end
 function scene.cove() dig(function(dx, dy) return dx >= 3 and dx <= 7 and dy <= 6 end) end
 function scene.bay() dig(function(dx, dy) return dx == 5 and dy <= 9 or (dx == 2 or dx == 8) and dy >= 2 end) end
@@ -154,6 +156,12 @@ local function report()
     local close = 0
     for _, d in ipairs(spread) do if d <= 3 then close = close + 1 end end
     S.most = math.max(S.most, close)
+    -- The new war AI can win the war at home, or end it, and may go then
+    local attacked = false
+    for unit in Players[ENEMY]:Units() do
+        if unit:IsCombatUnit() and math.min(far(unit:GetPlot(), CAPITAL), far(unit:GetPlot(), SECOND)) <= 3 then attacked = true end
+    end
+    if attacked and Teams[hero:GetTeam()]:IsAtWar(Players[ENEMY]:GetTeam()) then S.mostAttacked = math.max(S.mostAttacked or 0, close) end
     if S.most == 0 then S.afloat = math.max(S.afloat or 0, afloat) end
     local foes = 0
     for unit in barb:Units() do if unit:IsCombatUnit() then foes = foes + 1 end end
@@ -165,12 +173,13 @@ end
 -- What has to be true in the end. S.most is the largest number of their units that were within 3 tiles of the king's city on one turn,
 -- S.afloat of those at sea before the first one was there. From then on every unit finds its own way, and may cross a creek
 local BY_SEA = SET.BARBARIAN_SIEGE_BY_SEA == 1
-local GO, STAY = {take = 1, raging = 1, called = 1, cove = 1, bay = 1}, {unknown = 1, old = 1, few = 1, small = 1, shore = 1, war = 1, sea = not BY_SEA}
+local GO, STAY = {take = 1, raging = 1, called = 1, cove = 1, bay = 1}, {unknown = 1, old = 1, few = 1, small = 1, shore = 1, sea = not BY_SEA}
 function S.verdict()
     assert(begun, "no king")
     if GO[SIEGE_SCENE] then assert(owner(KING) == HERO, "they did not take the king's city") end
     if SIEGE_SCENE == "raging" then assert(S.held == 1 and S.both == HERO, "they did not get the held city with his") end
     if STAY[SIEGE_SCENE] then assert(S.most <= 2 and owner(KING) == BARB, "they went, " .. S.most .. " units") end
+    if SIEGE_SCENE == "war" then assert(S.mostAttacked and S.mostAttacked <= 2, "they went while the enemy stood at home, " .. (S.mostAttacked or -1) .. " units") end
     if SIEGE_SCENE == "strong" then assert(owner(KING) == BARB, "the king's city fell") end
     if SIEGE_SCENE == "gone" then assert(S.most <= 2 and owner(KING) == BYSTANDER, "they went on, " .. S.most .. " units") end
     if not BY_SEA then assert((S.afloat or 0) == 0, "they went over water, " .. (S.afloat or 0) .. " units") end
