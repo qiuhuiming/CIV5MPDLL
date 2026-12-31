@@ -9608,7 +9608,12 @@ void CvGame::updateMoves()
 																							<< " running AutoMission (" << tempString << ") on " 
 																							<< pLoopUnit->getName() << " id=" << pLoopUnit->GetID());
 
+							const int iUnitID = pLoopUnit->GetID();
 							pLoopUnit->AutoMission();
+
+							// AutoMission deletes a unit that is due to die. The handle does not notice, so ask the player
+							if(player.getUnit(iUnitID) == NULL)
+								continue;
 
 #if defined(MOD_GLOBAL_SUZERAIN)
 							// ReadyToMove hides units on persistent province orders.
