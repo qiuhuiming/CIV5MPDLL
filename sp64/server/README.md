@@ -83,6 +83,9 @@ its provenance. A standalone server build may have copied an older core from its
   artillery's first attack. The guard and gun must share a plot outside a field army.
   With `--ai-logs`, `SP10 GuardGun` records an escort reaching a gun. An artillery unit
   moving onto an existing guard does not issue an escort mission.
+- For a city taken outside the siege queue, use the same settings with
+  `--setup sp64/server/tests/core/field_capture.lua --check sp64/server/tests/core/field_capture.lua --steps 3`.
+  The city changes hands after a field shot, and an idle unit next to it must become its garrison.
 - To check sieges on wartime saves with the new war AI on, run with `--ai-logs`, then use
   `python sp64/server/tests/core/check_siege.py --require-combined FOLDER [FOLDER ...]` with the
   successful runs' `folder` values. The check rejects plans against the acting AI's own cities

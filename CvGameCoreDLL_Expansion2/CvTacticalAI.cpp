@@ -481,6 +481,11 @@ void CvTacticalAI::Read(FDataStream& kStream)
 		kStream >> m_SPMuster.plot >> m_SPMuster.enemy >> m_SPMuster.acquired >> m_SPMuster.treaty >> m_SPMuster.turn;
 		kStream >> m_SPMuster.line >> m_SPMuster.battery >> m_SPMuster.escort;
 	}
+	if(uiVersion >= 4)
+	{
+		for(int i = 0; i < SPSiegeHistory::CAPACITY; ++i)
+			kStream >> m_SPSieges.sites[i].advanced;
+	}
 
 	// Saved with the new war AI on, loaded with it off: forget its memory.
 	if(!SP_SMART_WAR_AI_ON)
@@ -493,9 +498,10 @@ void CvTacticalAI::Read(FDataStream& kStream)
 /// Serialization write
 void CvTacticalAI::Write(FDataStream& kStream)
 {
-	// Version 2 appends the siege history of the new war AI, version 3 its assault assignments.
+	// Version 2 appends the siege history of the new war AI, version 3 its assault assignments,
+	// version 4 the settled progress of its sieges.
 	// With it off the save stays at version 1.
-	uint uiVersion = SP_SMART_WAR_AI_ON ? 3 : 1;
+	uint uiVersion = SP_SMART_WAR_AI_ON ? 4 : 1;
 	kStream << uiVersion;
 	MOD_SERIALIZE_INIT_WRITE(kStream);
 	int phony = 0;
@@ -512,6 +518,8 @@ void CvTacticalAI::Write(FDataStream& kStream)
 	}
 	kStream << m_SPMuster.plot << m_SPMuster.enemy << m_SPMuster.acquired << m_SPMuster.treaty << m_SPMuster.turn;
 	kStream << m_SPMuster.line << m_SPMuster.battery << m_SPMuster.escort;
+	for(int i = 0; i < SPSiegeHistory::CAPACITY; ++i)
+		kStream << m_SPSieges.sites[i].advanced;
 }
 
 /// Mark all the units that will be under tactical AI control this turn
@@ -1325,7 +1333,7 @@ bool SPSiegeShot(CvTacticalAI& ai, CvPlot* center, int occupier, bool bombard)
 	if(bombard && city && remaining < hp && IsSPRivalCity(*city) &&
 		center->isVisible(player->getTeam(), false) && GET_TEAM(player->getTeam()).isAtWar(city->getTeam()))
 		SPOpenSite(ai, city)->
-			Launch(GC.getGame().getGameTurn(), hp, false);
+			Launch(GC.getGame().getGameTurn(), hp, city->GetMaxHitPoints(), false);
 	ai.UnitProcessed(shooter);
 	SPLogSiege(ai, bombard ? "Bombard" : "Attrition", center, shooter, target, hp, remaining);
 	return true;
@@ -2813,7 +2821,8 @@ bool CvTacticalAI::SPAdvancedAgainst(PlayerTypes enemy) const
 	for(int i = 0; i < SPSiegeHistory::CAPACITY; ++i)
 	{
 		const SPSiegeRecord& r = m_SPSieges.sites[i];
-		if(r.owner != enemy || r.lastAttack != now - 1)
+		// Our own shots of this turn must not hide what the last turn achieved.
+		if(r.owner != enemy || r.lastAttack < now - 1)
 			continue;
 		CvCity* city = SPObservedCity(m_pPlayer, r);
 		if(city && r.Advanced(now, max(1, city->GetMaxHitPoints() - city->getDamage()), city->GetMaxHitPoints()))
@@ -2863,7 +2872,7 @@ bool CvTacticalAI::DelaySPCityEntry(CvUnit& unit, CvCity& city, bool path)
 	// Charge a close assault only after the final gate, even for a
 	// direct order outside the tactical attack queue.
 	const int left = max(1, city.GetMaxHitPoints() - city.getDamage());
-	if(SPSite(*this, &city, true)->Launch(GC.getGame().getGameTurn(), left, true))
+	if(SPSite(*this, &city, true)->Launch(GC.getGame().getGameTurn(), left, city.GetMaxHitPoints(), true))
 		SPLogCampaign(*this, "Renew", city.plot(), unit.GetID(), left, SPPressure(m_pPlayer, &city));
 	return false;
 }
@@ -3497,7 +3506,7 @@ void CvTacticalAI::LaunchAttack(void* pAttacker, CvTacticalTarget* pTarget, bool
 				CvCity* city = pPlot->getPlotCity();
 				const int hp = max(1, city->GetMaxHitPoints() - city->getDamage());
 				SPSiegeRecord* record = SPSite(*this, city, true);
-				record->Launch(GC.getGame().getGameTurn(), hp, false);
+				record->Launch(GC.getGame().getGameTurn(), hp, city->GetMaxHitPoints(), false);
 			}
 			if(bRanged && pUnit->getDomainType() != DOMAIN_AIR)	// Air attack is ranged, but it goes through the 'move to' mission.
 			{
@@ -4669,6 +4678,11 @@ void CvTacticalAI::ProcessDominanceZones()
 				}
 			}
 		}
+
+		// Also cover captures from general field orders, outside the siege queue,
+		// before the homeland AI gets the units that are left.
+		if(UseSPTactics(m_pPlayer))
+			SPDefendFronts(*this, true);
 	}
 }
 
@@ -6942,9 +6956,6 @@ void CvTacticalAI::PlotCloseOnTarget(bool bCheckDominance)
 /// Log that we couldn't find assignments for some units
 void CvTacticalAI::ReviewUnassignedUnits()
 {
-	// Also cover captures from general field orders, outside the siege queue.
-	if(UseSPTactics(m_pPlayer))
-		SPDefendFronts(*this, true);
 	list<int>::iterator it;
 
 	// Loop through all remaining units
