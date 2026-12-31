@@ -76,7 +76,7 @@ void CvUnitShares::LoadTables()
 	s_aGroups.clear();
 	Database::Results kGroups;
 	if(GC.GetGameDatabase()->Execute(kGroups,
-		"select g.GroupType, g.Domain, ifnull(d.ID, -1), ifnull(g.TargetPercent, -1), ifnull(g.HardMaxPercent, -1) "
+		"select g.GroupType, g.Domain, ifnull(d.ID, -1), ifnull(g.Weight, -1), ifnull(g.HardMaxPercent, -1) "
 		"from AI_UnitShareGroups g left join Domains d on d.Type = g.Domain order by g.rowid"))
 	{
 		while(kGroups.Step())
@@ -84,10 +84,10 @@ void CvUnitShares::LoadTables()
 			Group g = {kGroups.GetInt(2), kGroups.GetInt(3), kGroups.GetInt(4)};
 			if(g.iDomain < 0)
 				Complain("AI_UnitShareGroups", kGroups, "unknown Domain, the row does nothing");
-			if(g.iTarget < -1 || g.iTarget > 100)
+			if(g.iWeight < -1 || g.iWeight > MAX_WEIGHT)
 			{
-				Complain("AI_UnitShareGroups", kGroups, "no target: TargetPercent must be from 0 to 100");
-				g.iTarget = -1;
+				Complain("AI_UnitShareGroups", kGroups, "no weight: Weight must be from 0 to 10000");
+				g.iWeight = -1;
 			}
 			if(g.iHardMax < -1 || g.iHardMax > 100)
 			{

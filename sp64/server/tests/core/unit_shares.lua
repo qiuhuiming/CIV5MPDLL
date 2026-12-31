@@ -58,7 +58,7 @@ local city = base(player, start)
 city:PushOrder(OrderTypes.ORDER_TRAIN, G.UNIT_WARRIOR, -1, 0, true, false)
 city:PopOrder(0, 0, 1)	-- makes the log
 
--- An army at its targets, 60 to 40, changes no score. Militia has no target, so its scores never change
+-- An army at its shares, 60 to 40, changes no score. Militia has no weight, so its scores never change
 army(player, { SWORDSMAN = 3, SPEARMAN = 3, HORSEMAN = 4 })
 local old = scores(city)
 for _, name in ipairs({ "SWORDSMAN", "SPEARMAN", "HORSEMAN", "CHARIOT_ARCHER", "WARRIOR" }) do assert((old[name] or 0) > 0, "the city cannot train " .. name) end
@@ -101,7 +101,7 @@ check(scores(town), before, "city-state")
 
 local complaints = {}
 for row, why in log("CustomMods.log"):gmatch("AI_UnitShareGroup[%w_]*: ([^:]+): ([^:,\r\n]+)") do complaints[row] = why end
-for row, why in pairs({ ["Nowhere, DOMAIN_NOWHERE"] = "unknown Domain", ["Too low, DOMAIN_LAND"] = "no target", ["Too high, DOMAIN_LAND"] = "no target",
+for row, why in pairs({ ["Nowhere, DOMAIN_NOWHERE"] = "unknown Domain", ["Too low, DOMAIN_LAND"] = "no weight", ["Too high, DOMAIN_LAND"] = "no weight",
 	["Too many, DOMAIN_LAND"] = "no hard maximum", ["Nobody, PROMOTION_TEST_FOOT"] = "unknown GroupType", ["Foot, PROMOTION_NOBODY"] = "unknown PromotionType" }) do
 	assert(complaints[row] == why, "CustomMods.log about " .. row .. ": " .. tostring(complaints[row]))
 	complaints[row] = nil
