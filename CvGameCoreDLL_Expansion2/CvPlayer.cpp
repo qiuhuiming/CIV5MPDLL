@@ -6213,6 +6213,7 @@ void CvPlayer::doTurn()
 		bool bResult;
 		LuaSupport::CallHook(pkScriptSystem, "PlayerDoTurn", args.get(), bResult);
 	}
+	m_pLaborPower->DoRefills();
 	DoTestOverResourceNotificationAll();
 
 	m_kPlayerAchievements.StartTurn();
@@ -8374,15 +8375,14 @@ bool CvPlayer::canReceiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit) 
 			}
 		}
 
-		// Laborers in place of workers: they need a tile to improve
-		if(CvLaborPower::IsWorker(eUnit))
+		// A laborer in place of the worker: a city must take it
+		if(CvLaborPower::IsWorker(eUnit) && m_pLaborPower->GetRewardCity(pPlot) == NULL)
 		{
-			BuildTypes eBuild = NO_BUILD;
-			if(m_pLaborPower->GetRewardPlot(pPlot, eBuild) == NULL)
-				return false;
+			return false;
 		}
+
 		// Builders
-		else if(pUnitInfo->GetWorkRate() > 0)
+		if(pUnitInfo->GetWorkRate() > 0)
 		{
 			// Max limit
 			if(GetMaxNumBuilders() > -1 && GetNumBuilders() >= GetMaxNumBuilders())
@@ -8980,7 +8980,7 @@ void CvPlayer::receiveGoody(CvPlot* pPlot, GoodyTypes eGoody, CvUnit* pUnit)
 
 		if(CvLaborPower::IsWorker(eUnit))
 		{
-			m_pLaborPower->FinishRewardPlot(pPlot);
+			m_pLaborPower->GiveReward(pPlot);
 		}
 		else if(eUnit != NO_UNIT)
 		{
@@ -9544,6 +9544,7 @@ void CvPlayer::found(int iX, int iY)
 		bool bResult;
 		LuaSupport::CallHook(pkScriptSystem, "PlayerCityFounded", args.get(), bResult);
 	}
+	m_pLaborPower->CityFounded(pCity);
 	PlayerChronicle::OnCityFounded(*this, *pCity);
 	ModEvents::OnCityFounded(*this, *pCity);
 }
@@ -17069,6 +17070,7 @@ void CvPlayer::doAdoptPolicy(PolicyTypes ePolicy)
 		bool bResult = false;
 		LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicy", args.get(), bResult);
 	}
+	m_pLaborPower->PolicyAdopted(ePolicy);
 
 	updateYield();		// Policies can change the yield
 }

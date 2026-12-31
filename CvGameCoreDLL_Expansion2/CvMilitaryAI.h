@@ -60,6 +60,7 @@ public:
 	bool IsOnlyMinorCivs() const;
 	bool IsDontUpdateCityFlavors() const;
 	bool RequiresCitySpecializationUpdate() const;
+	bool IsNoLaborPowerTraining() const;
 
 	int GetTechPrereq() const;
 	int GetTechObsolete() const;
@@ -81,6 +82,7 @@ private:
 	bool m_bNoMinorCivs;
 	bool m_bOnlyMinorCivs;
 	bool m_bUpdateCitySpecializations;
+	bool m_bNoLaborPowerTraining;
 
 	int m_iTechPrereq;
 	int m_iTechObsolete;

@@ -46,6 +46,10 @@ public:
 		BONUS_NEED_ENEMY,
 		BONUS_TRANSFER_TURNS,
 		BONUS_ENEMY_LAND_PER_UNIT,
+		BONUS_TRAVEL_TURNS,
+		BONUS_ADOPTION_GIFT,		// from here on gifts: each row counts by itself
+		BONUS_NEW_CITY_GIFT,
+		BONUS_REFILL_INTERVAL,
 		NUM_BONUS_KINDS
 	};
 
@@ -57,7 +61,7 @@ public:
 		int iDepart;	// turn on which it sets off to its site, or -1
 		int iStand;		// tile where its last work ended if that was a road or outside of own land, or -1: the next way begins there
 		int iWait;		// last turn on which it waits there for an order, or -1 in own land
-		bool bLost;		// missing until iFree
+		bool bLost;		// missing until iFree: only in saves of a DLL where the enemy drove laborers away
 	};
 
 	struct Site
@@ -115,6 +119,7 @@ public:
 		int iUpkeep;		// gold per turn that the player will pay
 		int iOwn, iNeutral, iEnemy;	// tiles to build by land
 		PlayerTypes eEnemy;	// first enemy whose land the road crosses
+		RouteTypes eRoute;	// the best that the player can build, if the wanted one is none
 	};
 
 	// Tiles of a city where nobody works yet: what laborers would do by themselves, and orders that could go on
@@ -140,11 +145,10 @@ public:
 
 	static bool IsEnabled();
 	static bool IsWorker(UnitTypes eUnit);			// a worker unit while laborers take their place
-	static bool IsLaborPowerBuild(BuildTypes eBuild);
+	bool IsLaborPowerBuild(BuildTypes eBuild) const;		// the player's worker unit can do it
 	static bool IsBuildDomainValid(const CvPlot* pPlot, BuildTypes eBuild);
 	static void ResetTables();
 	static void LoadBonuses();						// with the other data of the database
-	static void UnitEntered(const CvUnit* pUnit, const CvPlot* pPlot);
 	void PlotLost(int iPlot);						// the tile was land of this player until now
 	static int GetLevel(const CvCity* pCity);		// place of its size among the size levels, from 1
 	static int GetCap(const CvCity* pCity);			// most laborers for a city of its size
@@ -161,7 +165,6 @@ public:
 	int GetWaitOutsideTurns() const;
 	int GetMaxDistanceOutside() const;
 	int GetRoadStepTiles() const;
-	int GetLostOnSiteTurns() const;
 	int GetAIBonusShare() const;
 
 	void DoTurn();
@@ -222,8 +225,10 @@ public:
 	void NumbersChanged();				// somebody changed the number of a city, or tiles: laborers come, go or turn to other work at once
 
 	// Training: the worker unit of the civilization is the entry in the production list, and no unit comes out of it
-	UnitTypes GetTrainingUnit() const;			// NO_UNIT if this player never trains
-	const char* WhyNotTrain(const CvCity* pCity) const;		// ignores what is already in the queue
+	UnitTypes GetWorkerUnit() const;			// of this civilization, or the default of the class. All that depends on the unit reads it here
+	UnitTypes GetTrainingUnit() const;			// the same, or NO_UNIT if this player never trains
+	bool IsPuppetWithoutTraining(const CvCity* pCity, bool bGold) const;	// bought only where the game lets the player buy units in puppets, see CvCity::IsCanPurchase
+	const char* WhyNotTrain(const CvCity* pCity, bool bGold = false) const;		// ignores what is already in the queue. bGold: bought
 	bool CanTrain(const CvCity* pCity, UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bWillPurchase, CvString* toolTipSink) const;
 	bool Train(CvCity* pCity, bool bGold);		// false without room: nothing happens
 	void CleanQueue(CvCity* pCity) const;		// takes the entry out of the queue of a city without room
@@ -231,9 +236,15 @@ public:
 	bool WantsTraining(const CvCity* pCity, bool bUrgent) const;		// for the computer: enough work waits
 	bool TrainsNext(const CvCity* pCity) const;		// for the computer: before anything else
 
-	// Rewards that were a worker: finishes one tile of the city nearest to pNear
-	CvPlot* GetRewardPlot(const CvPlot* pNear, BuildTypes& eBuild) const;
-	CvPlot* FinishRewardPlot(const CvPlot* pNear);
+	// Rewards that were a worker: one laborer for the city nearest to pNear that is below its cap.
+	// If all are full, the nearest one gets it above its cap. Never a city that is being razed: NULL without another one
+	CvCity* GetRewardCity(const CvPlot* pNear) const;
+	CvCity* GiveReward(const CvPlot* pNear);
+	// Gifts of LaborPower_Bonuses. The first two also above the cap
+	void PolicyAdopted(PolicyTypes ePolicy);
+	void CityFounded(CvCity* pCity);
+	void DoRefills();
+	bool IsShortOfLaborers() const;		// for the computer: whether to demand one from a city-state
 
 protected:
 	struct Job
@@ -269,11 +280,12 @@ protected:
 	typedef std::map<int, Position> Positions;		// tile of an order or an urgent road -> its place
 
 	bool IsAI() const;
+	void Give(CvCity* pCity, int iCount);
 	void RemoveWorkers();
 	void UpdateTransfers();
 	void UpdateNumbers();
 	void UpdateLaborers();
-	void UpdateSites(bool bWork);
+	void UpdateSites();
 	void Assign(int iTurn);
 	void Work();
 	bool Done();				// after an order that changed something
@@ -297,7 +309,6 @@ protected:
 	void Leave(Laborer& kLaborer) const;
 	void Release(int iLaborer);
 	void DropSite(int iPlot);
-	void LoseSite(int iPlot);
 	void ChooseToSend(int iCity, int iCount, std::vector<int>& aiLaborers) const;
 	int GetNextRank() const;
 	bool IsInReach(const CvPlot* pFrom, const CvPlot* pPlot, int iRange) const;
@@ -305,6 +316,7 @@ protected:
 	bool IsBeginningNextDoor(const Job& kJob) const;
 	BuildTypes ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const;
 	BuildTypes GetUniqueBuild(CvPlot* pPlot, ResourceTypes eResource) const;
+	BuildTypes GetTerrainBuild(CvPlot* pPlot, bool bResource, bool& bClears) const;		// bClears: it removes the feature of its row
 	bool Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int iRate, bool bAutomatic) const;
 	bool FinishRoads();
 	void SetStopped(const char*& szOld, const char* szNew, int iPlot, int iRoad);
@@ -315,6 +327,7 @@ protected:
 	bool CanWorkAtSea() const;
 	bool IsEnemyOn(const CvPlot* pPlot) const;
 	bool IsOwnTroopNear(const CvPlot* pPlot) const;
+	bool IsMinorLandForRoads(const CvPlot* pPlot) const;
 	const char* WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int iStep) const;
 	bool IsOrderedSite(int iPlot) const;
 	void AddOrderedSites(PlayerTypes eOwner, std::set<int>& kPlots) const;

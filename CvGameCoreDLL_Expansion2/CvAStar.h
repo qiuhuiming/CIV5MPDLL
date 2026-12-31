@@ -507,6 +507,7 @@ int InfluenceValid(CvAStarNode* parent, CvAStarNode* node, int data, const void*
 int InfluenceCost(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointer, CvAStar* finder);
 int InfluenceAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointer, CvAStar* finder);
 #define PATH_BUILD_ROUTE_BY_LABOR_POWER (1 << 16)		// info of the build route finder: a road that a player plans, also through enemy land
+#define PATH_BUILD_ROUTE_CITY_STATES (1 << 17)			// the same: also through the land of city-states without open borders
 int BuildRouteCost(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointer, CvAStar* finder);
 int BuildRouteValid(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointer, CvAStar* finder);
 int UIPathAdd(CvAStarNode* parent, CvAStarNode* node, int data, const void* pointer, CvAStar* finder);

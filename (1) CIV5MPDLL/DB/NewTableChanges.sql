@@ -427,29 +427,64 @@ ALTER TABLE Builds ADD CooldownPromotionType TEXT DEFAULT NULL;
 ALTER TABLE Builds ADD GarrisonUnitClassType TEXT DEFAULT NULL;
 
 -- Labor Power (GAMEOPTION_SP_CITY_CREWS): it takes the place of workers.
--- Civilization actions allowed for automatic construction, higher priority first.
--- Keep the original two columns here. SP adds AIChance to this schema so it can also upgrade older DLL tables.
-create table LaborPower_UniqueBuilds (
-	BuildType text primary key,
-	Priority integer not null default 0
-);
--- What technologies (TECH_), policies and tenets (POLICY_), buildings and wonders (BUILDING_) and traits (TRAIT_) change for their owner.
--- All rows of a kind add up, a building counts once for each one of the player. The kinds:
+-- The DLL has the rules and names no content. Mods name theirs in these four tables and set the LABOR_POWER_ numbers of Defines.
+-- A table without rows does nothing. A row with a wrong name is left out, and CustomMods.log says why.
+
+-- Who gives what: technologies, policies and tenets, buildings and wonders, and traits, for their owner.
+-- Bonuses. All rows of a kind add up. A building counts once for each one of the player, a policy only while it is not blocked:
+--   CAP					laborers more in every city
 --   SPEED					percent, for all builds or only for BuildType
 --   NEW_CITY_SPEED			percent, in cities that the player got in the last LABOR_POWER_NEW_CITY_TURNS turns
---   AT_SEA					1: laborers improve water tiles. Without any row of this kind everybody can
---   CAP					laborers more in every city
 --   TRAINING_COST			percent, -20 is cheaper
+--   TRANSFER_TURNS			turns more to another city, -1 is one less
+--   TRAVEL_TURNS			turns more to a tile outside of own land and back, -1 is one less
+--   AT_SEA					1: laborers improve water tiles. Without any row of this kind everybody can
 --   NEED_UNOWNED			laborers more for a tile outside of own land, -1 is one less
 --   NEED_ENEMY				the same for a tile in enemy land
---   TRANSFER_TURNS			turns more to another city, -1 is one less
 --   ENEMY_LAND_PER_UNIT	laborers more in enemy land for each unit there
-create table LaborPower_Bonuses (
-	SourceType text not null,
+-- Gifts. Every row counts by itself, a building once however many there are, a policy also while it is blocked:
+--   ADOPTION_GIFT			laborers for the capital when the policy is adopted, also above its cap. Only for policies
+--   NEW_CITY_GIFT			laborers for each city that the player founds from then on, also above its cap
+--   REFILL_INTERVAL		one laborer for each city below its cap, on each turn of the game that this number divides
+-- Do not add a check on Kind: a mod may know more kinds than this DLL. Unknown ones are left out like wrong names.
+create table if not exists LaborPower_Bonuses (
+	SourceType text not null,			-- Type of a row in Technologies, Policies, Buildings or Traits
 	Kind text not null,
 	Value integer not null,
-	BuildType text default null
+	BuildType text default null references Builds(Type)
 );
+
+-- What laborers build on tiles without a resource when nobody gives an order. The first row that fits and that the player can build wins:
+-- higher Priority first, then lower Builds.ID. With no row for its feature, a tile takes the rows without a feature.
+-- A feature with a row stays: only a row whose own build removes it clears it, by laborers without other work.
+-- Builds on water also wait for laborers without other work. A unique improvement may replace what was built from here.
+-- A row with Priority 0 builds nothing, it only protects its feature. Without any row for forest, a farm would clear it.
+create table if not exists LaborPower_TerrainBuilds (
+	BuildType text not null references Builds(Type),
+	FeatureType text default null references Features(Type),		-- only on this feature
+	TerrainType text default null references Terrains(Type),		-- only on this terrain. Hills are no terrain of a tile, see OnHills
+	OnHills boolean default null,									-- 1: only on hills, 0: only on flat land, NULL: both
+	OnlyMinorCivs boolean not null default 0,						-- 1: only city-states
+	Priority integer not null default 1
+);
+
+-- Improvements of one civilization that its laborers build where possible, before the table above. Higher Priority first, 0 is off.
+-- A build that makes a resource is only for computers, and only on tiles without any.
+-- Keep the original two columns here. SP adds AIChance to this schema so it can also upgrade older DLL tables.
+create table if not exists LaborPower_UniqueBuilds (
+	BuildType text primary key references Builds(Type),
+	Priority integer not null default 0
+);
+
+-- The most laborers that a city of this size can have, with those on the way to it. A size without a row has none
+create table if not exists CityScale_LaborPowerCap (
+	CityScaleType text references CityScales(Type),
+	Cap integer not null default 0
+);
+
+-- 1: a computer trains no laborers while it follows this strategy, for example because its land is in danger. No row is marked here.
+ALTER TABLE AIMilitaryStrategies ADD NoLaborPowerTraining BOOLEAN NOT NULL DEFAULT 0;
+
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_AI_BONUS_SHARE', 20);			-- percent of Handicap AIWorkRateModifier that laborers of the AI get
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_ON_ONE_TILE', 2);	-- before the next tile starts
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRAINING_COST', 10);	-- production for one, at Standard speed
@@ -461,11 +496,6 @@ INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRAVEL_TURNS', 1);	-- to a 
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_ROAD_STEP_TILES', 3);	-- a tile outside this near takes no travel
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_TRANSFER_TURNS', 1);	-- from one city to another, 0: at once
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WAIT_OUTSIDE_TURNS', 2);
-INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_LOST_ON_SITE_TURNS', 5);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_DISTANCE_OUTSIDE', 30);	-- tiles from a city, for roads and land outside
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_NEW_CITY_TURNS', 15);
--- The most laborers that a city of this size can have, with those on the way to it
-create table CityScale_LaborPowerCap (
-	CityScaleType text references CityScales(Type),
-	Cap integer not null default 0
-);
+INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WORK_RATE_PERCENT', 100);	-- after all bonuses

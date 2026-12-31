@@ -35,6 +35,7 @@ CvMilitaryAIStrategyXMLEntry::CvMilitaryAIStrategyXMLEntry(void):
 	m_bNoMinorCivs(false),
 	m_bOnlyMinorCivs(false),
 	m_bUpdateCitySpecializations(false),
+	m_bNoLaborPowerTraining(false),
 	m_iTechPrereq(NO_TECH),
 	m_iTechObsolete(NO_TECH),
 	m_iMinimumNumTurnsExecuted(0),
@@ -61,6 +62,7 @@ bool CvMilitaryAIStrategyXMLEntry::CacheResults(Database::Results& kResults, CvD
 	m_bNoMinorCivs				 = kResults.GetBool("NoMinorCivs");
 	m_bOnlyMinorCivs		     = kResults.GetBool("OnlyMinorCivs");
 	m_bUpdateCitySpecializations = kResults.GetBool("UpdateCitySpecializations");
+	m_bNoLaborPowerTraining		 = kResults.GetBool("NoLaborPowerTraining");
 	m_iCheckTriggerTurnCount	 = kResults.GetInt("CheckTriggerTurnCount");
 	m_iFirstTurnExecuted            = kResults.GetInt("FirstTurnExecuted");
 	m_iMinimumNumTurnsExecuted	 = kResults.GetInt("MinimumNumTurnsExecuted");
@@ -159,6 +161,12 @@ bool CvMilitaryAIStrategyXMLEntry::IsOnlyMinorCivs() const
 bool CvMilitaryAIStrategyXMLEntry::RequiresCitySpecializationUpdate() const
 {
 	return m_bUpdateCitySpecializations;
+}
+
+/// Does a computer train no Labor Power while this strategy is on?
+bool CvMilitaryAIStrategyXMLEntry::IsNoLaborPowerTraining() const
+{
+	return m_bNoLaborPowerTraining;
 }
 
 /// Technology prerequisite an AI Player must have to enable this Strategy

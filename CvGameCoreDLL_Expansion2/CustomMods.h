@@ -1269,9 +1269,9 @@ enum BattleTypeTypes
 #define GAMEEVENT_PlayerBuilding				"PlayerBuilding",				"iiiiibb"
 #define GAMEEVENT_PlayerBuilt					"PlayerBuilt",					"iiiii"
 #define GAMEEVENT_PlayerBullied					"PlayerBullied",				"iiiiii"
-// Labor Power. Lost: player, laborers, x, y, turns that they are missing. Stopped: player, x, y, road plan or -1.
+// Labor Power. Gained as a reward: player, laborers, x, y of the city. Stopped: player, x, y, road plan or -1.
 // Finished: player, road plan, x, y of its end
-#define GAMEEVENT_LaborPowerLost						"LaborPowerLost",					"iiiii"
+#define GAMEEVENT_LaborPowerGained					"LaborPowerGained",				"iiii"
 #define GAMEEVENT_LaborPowerOrderStopped				"LaborPowerOrderStopped",			"iiii"
 #define GAMEEVENT_LaborPowerRoadFinished				"LaborPowerRoadFinished",			"iiii"
 // Changed: player, the screens should refresh. Trained: player, city, new number of the city, bought with gold

@@ -31,14 +31,20 @@
 
 namespace
 {
+// What one worker unit can build, from Unit_Builds
+struct WorkerBuilds
+{
+	std::vector<bool> abBuild;
+	std::vector< std::vector<BuildTypes> > aaResourceBuilds;	// builds that connect a resource, for every civilization
+	BuildTypes eRepair, eFallout;		// the first that repairs, and the first that clears NUKE_FEATURE and builds nothing
+};
+
 // Data that is the same for all players, looked up once per game
 struct Tables
 {
-	std::vector<bool> abWorkerBuild;					// builds of the worker unit
-	std::vector< std::vector<BuildTypes> > aaResourceBuilds;	// builds that connect a resource, for every civilization
 	UnitClassTypes eWorkerClass;
-	BuildTypes eRepair, eFarm, eMine, ePost, eMill, eFallout, eFishery, eGasRig;
-	FeatureTypes eForest, eJungle, eFalloutFeature;
+	UnitTypes eDefaultWorker;
+	std::map<UnitTypes, WorkerBuilds> kWorkers;		// every unit of the class: a civilization can have its own
 };
 // A positive SP priority opts a normal worker action in. Cache in SQL order,
 // never by the order of an unordered container or by UI recommendation score.
@@ -66,6 +72,19 @@ UniqueBuilds s_uniqueBuilds;
 Tables s_kTables;
 bool s_bTables = false;
 
+// A row of LaborPower_TerrainBuilds, in the order of the choice
+struct TerrainBuild
+{
+	BuildTypes eBuild;
+	FeatureTypes eFeature;		// NO_FEATURE: a tile whose feature has no row
+	TerrainTypes eTerrain;
+	int iHills;					// 1, 0 or -1 for both
+	bool bOnlyMinorCivs;
+	bool bClears;				// the build removes its feature: only for laborers without other work
+};
+std::vector<TerrainBuild> s_aTerrainBuilds;
+std::set<FeatureTypes> s_kKeptFeatures;		// with a row of their own. Nothing else clears them, except to connect a resource
+
 // A row of LaborPower_Bonuses. One of the four sources is set
 struct Bonus
 {
@@ -77,9 +96,27 @@ struct Bonus
 	int iValue;
 };
 std::vector<Bonus> s_aaBonuses[CvLaborPower::NUM_BONUS_KINDS];
-const char* const s_aszBonusKinds[CvLaborPower::NUM_BONUS_KINDS] = {"SPEED", "NEW_CITY_SPEED", "AT_SEA", "CAP", "TRAINING_COST", "NEED_UNOWNED", "NEED_ENEMY", "TRANSFER_TURNS", "ENEMY_LAND_PER_UNIT"};
+const char* const s_aszBonusKinds[CvLaborPower::NUM_BONUS_KINDS] = {"SPEED", "NEW_CITY_SPEED", "AT_SEA", "CAP", "TRAINING_COST", "NEED_UNOWNED", "NEED_ENEMY", "TRANSFER_TURNS", "ENEMY_LAND_PER_UNIT", "TRAVEL_TURNS", "ADOPTION_GIFT", "NEW_CITY_GIFT", "REFILL_INTERVAL"};
 
-int s_iWorkPercent = 70;
+int s_iWorkPercent = 100;
+
+// How often the player has the source of a row. bBlocked: a policy counts also while its branch is blocked
+int CountSource(const CvPlayer* pPlayer, const Bonus& b, bool bBlocked)
+{
+	if(b.eTech != NO_TECH)
+		return GET_TEAM(pPlayer->getTeam()).GetTeamTechs()->HasTech(b.eTech) ? 1 : 0;
+	if(b.ePolicy != NO_POLICY)
+		return pPlayer->HasPolicy(b.ePolicy) && (bBlocked || !pPlayer->GetPlayerPolicies()->IsPolicyBlocked(b.ePolicy)) ? 1 : 0;
+	if(b.eBuilding != NO_BUILDING)
+		return pPlayer->countNumBuildings(b.eBuilding);
+	return pPlayer->getLeaderType() != NO_LEADER && pPlayer->GetPlayerTraits()->HasTrait(b.eTrait) ? 1 : 0;
+}
+
+// A row of a Labor Power table that cannot work is left out. The query starts with the three values that name it in the log
+void LeaveOut(const char* szTable, Database::Results& kRow, const char* szWhy)
+{
+	CUSTOMLOG("%s: row left out: %s, %s, %s: %s", szTable, kRow.GetText(0), kRow.GetText(1), kRow.GetText(2), szWhy);
+}
 
 // What a game without Labor Power saves
 const int s_aiEmptyRecord[10] = {0, 0, 0, 0, 0, 0, 0, 1, 0, 1};
@@ -93,6 +130,32 @@ int WorkThisTurn(int iRate, int iPeople, int iNeed, bool bNew)
 	return iRate * ((iNeed > 1 ? 1 : iPeople) + (bNew ? 1 : 0));
 }
 
+void ReadWorkerBuilds(UnitTypes eUnit, WorkerBuilds& w)
+{
+	w.abBuild.assign(GC.getNumBuildInfos(), false);
+	w.aaResourceBuilds.resize(GC.getNumResourceInfos());
+	w.eRepair = w.eFallout = NO_BUILD;
+	const FeatureTypes eFallout = (FeatureTypes)GC.getNUKE_FEATURE();
+	CvUnitEntry* pkWorker = GC.getUnitInfo(eUnit);
+	for(int i = 0; pkWorker != NULL && i < GC.getNumBuildInfos(); i++)
+	{
+		CvBuildInfo* pkBuild = GC.getBuildInfo((BuildTypes)i);
+		if(pkBuild == NULL || !pkWorker->GetBuilds(i))
+			continue;
+		w.abBuild[i] = true;
+		if(w.eRepair == NO_BUILD && pkBuild->isRepair())
+			w.eRepair = (BuildTypes)i;
+		if(w.eFallout == NO_BUILD && eFallout != NO_FEATURE && pkBuild->isFeatureRemove(eFallout) && pkBuild->getImprovement() == NO_IMPROVEMENT && pkBuild->getRoute() == NO_ROUTE)
+			w.eFallout = (BuildTypes)i;
+		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
+		for(int iR = 0; pkImprovement != NULL && !pkImprovement->IsSpecificCivRequired() && iR < GC.getNumResourceInfos(); iR++)
+		{
+			if(pkImprovement->IsImprovementResourceTrade(iR))
+				w.aaResourceBuilds[iR].push_back((BuildTypes)i);
+		}
+	}
+}
+
 const Tables& GetTables()
 {
 	if(s_bTables)
@@ -101,37 +164,25 @@ const Tables& GetTables()
 	Tables& t = s_kTables;
 	t = Tables();
 	t.eWorkerClass = (UnitClassTypes)GC.getInfoTypeForString("UNITCLASS_WORKER", true);
-	t.eRepair = (BuildTypes)GC.getInfoTypeForString("BUILD_REPAIR", true);
-	t.eFarm = (BuildTypes)GC.getInfoTypeForString("BUILD_FARM", true);
-	t.eMine = (BuildTypes)GC.getInfoTypeForString("BUILD_MINE", true);
-	t.ePost = (BuildTypes)GC.getInfoTypeForString("BUILD_TRADING_POST", true);
-	t.eMill = (BuildTypes)GC.getInfoTypeForString("BUILD_LUMBERMILL", true);
-	t.eFallout = (BuildTypes)GC.getInfoTypeForString("BUILD_SCRUB_FALLOUT", true);
-	t.eFishery = (BuildTypes)GC.getInfoTypeForString("BUILD_FISHERY_MOD", true);
-	t.eGasRig = (BuildTypes)GC.getInfoTypeForString("BUILD_GAS_RIG_MOD", true);
-	t.eForest = (FeatureTypes)GC.getInfoTypeForString("FEATURE_FOREST", true);
-	t.eJungle = (FeatureTypes)GC.getInfoTypeForString("FEATURE_JUNGLE", true);
-	t.eFalloutFeature = (FeatureTypes)GC.getInfoTypeForString("FEATURE_FALLOUT", true);
 
-	t.abWorkerBuild.assign(GC.getNumBuildInfos(), false);
-	t.aaResourceBuilds.resize(GC.getNumResourceInfos());
 	CvUnitClassInfo* pkClass = t.eWorkerClass == NO_UNITCLASS ? NULL : GC.getUnitClassInfo(t.eWorkerClass);
-	CvUnitEntry* pkWorker = pkClass ? GC.getUnitInfo((UnitTypes)pkClass->getDefaultUnitIndex()) : NULL;
-	for(int i = 0; pkWorker != NULL && i < GC.getNumBuildInfos(); i++)
+	t.eDefaultWorker = pkClass ? (UnitTypes)pkClass->getDefaultUnitIndex() : NO_UNIT;
+	ReadWorkerBuilds(t.eDefaultWorker, t.kWorkers[t.eDefaultWorker]);
+	for(int i = 0; pkClass != NULL && i < GC.getNumUnitInfos(); i++)
 	{
-		CvBuildInfo* pkBuild = GC.getBuildInfo((BuildTypes)i);
-		if(pkBuild == NULL || !pkWorker->GetBuilds(i))
-			continue;
-		t.abWorkerBuild[i] = true;
-		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
-		for(int iR = 0; pkImprovement != NULL && !pkImprovement->IsSpecificCivRequired() && iR < GC.getNumResourceInfos(); iR++)
-		{
-			if(pkImprovement->IsImprovementResourceTrade(iR))
-				t.aaResourceBuilds[iR].push_back((BuildTypes)i);
-		}
+		CvUnitEntry* pkUnit = GC.getUnitInfo((UnitTypes)i);
+		if(pkUnit != NULL && pkUnit->GetUnitClassType() == t.eWorkerClass && i != t.eDefaultWorker)
+			ReadWorkerBuilds((UnitTypes)i, t.kWorkers[(UnitTypes)i]);
 	}
 	s_bTables = true;
 	return t;
+}
+
+const WorkerBuilds& GetWorkerBuilds(UnitTypes eUnit)
+{
+	const Tables& t = GetTables();
+	const std::map<UnitTypes, WorkerBuilds>::const_iterator it = t.kWorkers.find(eUnit);
+	return it != t.kWorkers.end() ? it->second : t.kWorkers.find(t.eDefaultWorker)->second;
 }
 
 int Now()
@@ -234,9 +285,9 @@ bool CvLaborPower::IsEnabled()
 	return GC.getGame().isOption(eOption);
 }
 
-bool CvLaborPower::IsLaborPowerBuild(BuildTypes eBuild)
+bool CvLaborPower::IsLaborPowerBuild(BuildTypes eBuild) const
 {
-	const std::vector<bool>& abBuilds = GetTables().abWorkerBuild;
+	const std::vector<bool>& abBuilds = GetWorkerBuilds(GetWorkerUnit()).abBuild;
 	return eBuild >= 0 && eBuild < (int)abBuilds.size() && abBuilds[eBuild];
 }
 
@@ -488,8 +539,12 @@ void CvLaborPower::GiveCapitalBonus()
 	CvCity* pCapital = m_pPlayer->getCapitalCity();
 	if(!m_bCapitalBonus && pCapital != NULL && IsEnabled() && !m_pPlayer->isMinorCiv() && !m_pPlayer->isBarbarian())
 	{
-		m_bCapitalBonus = true;		// one for the first capital of a civilization
-		pCapital->ChangeLaborPower(1);
+		m_bCapitalBonus = true;		// one for the first capital of a civilization: it stands for the worker that it starts with
+		// A start in a later era gives more workers (see CvPlayer::addFreeUnits): one for each of them. Those that computers get for the difficulty do not count
+		const CvEraInfo& kEra = GC.getGame().getStartEraInfo();
+		const UnitClassTypes eWorker = GetTables().eWorkerClass;
+		const int iOwn = eWorker == NO_UNITCLASS ? 0 : m_pPlayer->getCivilizationInfo().getCivilizationFreeUnitsClass(eWorker) * kEra.getStartingUnitMultiplier();
+		pCapital->ChangeLaborPower(1 + std::max(0, iOwn - 1) + std::max(0, kEra.getStartingWorkerUnits()));
 	}
 }
 
@@ -500,7 +555,7 @@ void CvLaborPower::NumbersChanged()
 	UpdateLaborers();
 	if(m_pPlayer->isHuman())
 	{
-		UpdateSites(false);		// some of the work may be gone
+		UpdateSites();		// some of the work may be gone
 		Assign(Now() + 1);
 	}
 	Changed();
@@ -559,38 +614,33 @@ void CvLaborPower::UpdateTransfers()
 void CvLaborPower::LoadBonuses()
 {
 	const int iWorkPercent = GC.getDefineINT("LABOR_POWER_WORK_RATE_PERCENT", false);
-	s_iWorkPercent = iWorkPercent > 0 ? iWorkPercent : 70;
+	s_iWorkPercent = iWorkPercent > 0 ? iWorkPercent : 100;
 
 	s_uniqueBuilds.clear();
 	Database::Results kBuilds;
 	if(GC.GetGameDatabase()->Execute(kBuilds,
-		"SELECT b.ID, lp.* FROM LaborPower_UniqueBuilds lp JOIN Builds b ON b.Type = lp.BuildType "
+		"SELECT lp.BuildType, lp.Priority, '', ifnull(b.ID, -1), lp.* FROM LaborPower_UniqueBuilds lp LEFT JOIN Builds b ON b.Type = lp.BuildType "
 		"WHERE lp.Priority > 0 ORDER BY lp.Priority DESC, b.ID ASC"))
 	{
 		while(kBuilds.Step())
 		{
-			const BuildTypes eBuild = (BuildTypes)kBuilds.GetInt(0);
-			CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
-			if(!pkBuild || pkBuild->getImprovement() == NO_IMPROVEMENT || pkBuild->isKill() || pkBuild->IsWater()
-				|| pkBuild->getRoute() != NO_ROUTE || pkBuild->getTerrainChange() != NO_TERRAIN
-				|| pkBuild->GetCooldownPromotion() != NO_PROMOTION || pkBuild->GetGarrisonUnitClass() != NO_UNITCLASS)
-				continue;
-			CvImprovementEntry* pkImp = GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
-			if(!pkImp || !pkImp->IsSpecificCivRequired() || pkImp->GetRequiredCivilization() == NO_CIVILIZATION
-				|| pkImp->IsCreatedByGreatPerson() || pkImp->IsRequiresImprovement() || pkImp->IsRemovesResource()
-				|| pkImp->IsPromptWhenComplete())
-				continue;
-
+			const BuildTypes eBuild = (BuildTypes)kBuilds.GetInt(3);
+			CvBuildInfo* pkBuild = eBuild == NO_BUILD ? NULL : GC.getBuildInfo(eBuild);
+			CvImprovementEntry* pkImp = pkBuild == NULL || pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
 			// Do not opt other transforms or scripted actions into automatic work.
-			const bool bCreatesResource = strcmp(pkBuild->GetType(), "BUILD_ETHIOPIA_COFFEE") == 0
-				|| strcmp(pkBuild->GetType(), "BUILD_SHOSHONE_WILDDOME") == 0;
-			if(bCreatesResource)
+			const bool bCreatesResource = pkImp != NULL && pkImp->GetCreateItemMod() > 2 && pkImp->GetCreatedResourceQuantity() != 0;
+			const char* szWhy = NULL;
+			if(pkBuild == NULL) szWhy = "unknown BuildType";
+			else if(pkImp == NULL || !pkImp->IsSpecificCivRequired() || pkImp->GetRequiredCivilization() == NO_CIVILIZATION) szWhy = "no improvement of one civilization";
+			else if(pkBuild->isKill() || pkBuild->IsWater() || pkBuild->getRoute() != NO_ROUTE || pkBuild->getTerrainChange() != NO_TERRAIN
+				|| pkBuild->GetCooldownPromotion() != NO_PROMOTION || pkBuild->GetGarrisonUnitClass() != NO_UNITCLASS
+				|| pkImp->IsCreatedByGreatPerson() || pkImp->IsRequiresImprovement() || pkImp->IsRemovesResource() || pkImp->IsPromptWhenComplete()
+				|| (!bCreatesResource && pkImp->GetCreateItemMod() > 1)) szWhy = "only by order";
+			if(szWhy != NULL)
 			{
-				if(pkImp->GetCreateItemMod() != 3 || pkImp->GetCreatedResourceQuantity() <= 0)
-					continue;
-			}
-			else if(pkImp->GetCreateItemMod() > 1)
+				LeaveOut("LaborPower_UniqueBuilds", kBuilds, szWhy);
 				continue;
+			}
 
 			// lp.* also works with the two-column table in older SP releases.
 			const char* szChance = kBuilds.HasColumn("AIChance") ? kBuilds.GetText("AIChance") : NULL;
@@ -600,36 +650,73 @@ void CvLaborPower::LoadBonuses()
 		}
 	}
 
+	s_aTerrainBuilds.clear();
+	s_kKeptFeatures.clear();
+	Database::Results kTerrain;
+	if(GC.GetGameDatabase()->Execute(kTerrain,
+		"select lp.BuildType, ifnull(lp.FeatureType, ''), ifnull(lp.TerrainType, ''), ifnull(lp.OnHills, -1), lp.OnlyMinorCivs, lp.Priority, ifnull(b.ID, -1), ifnull(f.ID, -1), ifnull(t.ID, -1), ifnull(t.GraphicalOnly, 0) "
+		"from LaborPower_TerrainBuilds lp left join Builds b on b.Type = lp.BuildType left join Features f on f.Type = lp.FeatureType left join Terrains t on t.Type = lp.TerrainType "
+		"order by lp.Priority desc, b.ID, lp.rowid"))
+	{
+		while(kTerrain.Step())
+		{
+			TerrainBuild k = {(BuildTypes)kTerrain.GetInt(6), (FeatureTypes)kTerrain.GetInt(7), (TerrainTypes)kTerrain.GetInt(8), kTerrain.GetInt(3), kTerrain.GetBool(4), false};
+			const CvBuildInfo* pkBuild = k.eBuild == NO_BUILD ? NULL : GC.getBuildInfo(k.eBuild);
+			const char* szWhy = NULL;
+			if(pkBuild == NULL) szWhy = "unknown BuildType";
+			else if(*kTerrain.GetText(1) != 0 && k.eFeature == NO_FEATURE) szWhy = "unknown FeatureType";
+			else if(*kTerrain.GetText(2) != 0 && k.eTerrain == NO_TERRAIN) szWhy = "unknown TerrainType";
+			else if(kTerrain.GetBool(9)) szWhy = "no tile has this TerrainType, for hills use OnHills";
+			else if(pkBuild->getImprovement() == NO_IMPROVEMENT || GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement())->IsSpecificCivRequired()) szWhy = "no improvement for every civilization";
+			if(szWhy != NULL)
+			{
+				LeaveOut("LaborPower_TerrainBuilds", kTerrain, szWhy);
+				continue;
+			}
+			if(k.eFeature != NO_FEATURE)
+				s_kKeptFeatures.insert(k.eFeature);
+			k.bClears = k.eFeature != NO_FEATURE && pkBuild->isFeatureRemove(k.eFeature);
+			if(kTerrain.GetInt(5) > 0)
+				s_aTerrainBuilds.push_back(k);
+		}
+	}
+
 	for(int i = 0; i < NUM_BONUS_KINDS; i++)
 		s_aaBonuses[i].clear();
 	Database::Results kResults;
-	if(!GC.GetGameDatabase()->Execute(kResults, "select SourceType, Kind, Value, BuildType from LaborPower_Bonuses order by rowid"))
-		return;
-	while(kResults.Step())
+	if(GC.GetGameDatabase()->Execute(kResults,
+		"select lp.SourceType, lp.Kind, ifnull(lp.BuildType, ''), lp.Value, ifnull(t.ID, -1), ifnull(p.ID, -1), ifnull(b.ID, -1), ifnull(r.ID, -1), ifnull(w.ID, -1) "
+		"from LaborPower_Bonuses lp left join Technologies t on t.Type = lp.SourceType left join Policies p on p.Type = lp.SourceType "
+		"left join Buildings b on b.Type = lp.SourceType left join Traits r on r.Type = lp.SourceType left join Builds w on w.Type = lp.BuildType order by lp.rowid"))
 	{
-		const CvString strSource = kResults.GetText(0);
-		const CvString strKind = kResults.GetText(1);
-		const char* szBuild = kResults.GetText(3);
-		const CvString strBuild = szBuild == NULL ? "" : szBuild;
-		int iKind = 0;
-		while(iKind < NUM_BONUS_KINDS && strKind != s_aszBonusKinds[iKind])
-			iKind++;
-		const int iSource = GC.getInfoTypeForString(strSource.c_str(), true);
-		Bonus b = {NO_TECH, NO_POLICY, NO_BUILDING, NO_TRAIT, NO_BUILD, kResults.GetInt(2)};
-		if(strSource.find("TECH_") == 0) b.eTech = (TechTypes)iSource;
-		else if(strSource.find("POLICY_") == 0) b.ePolicy = (PolicyTypes)iSource;
-		else if(strSource.find("BUILDING_") == 0) b.eBuilding = (BuildingTypes)iSource;
-		else if(strSource.find("TRAIT_") == 0) b.eTrait = (TraitTypes)iSource;
-		const bool bSource = b.eTech != NO_TECH || b.ePolicy != NO_POLICY || b.eBuilding != NO_BUILDING || b.eTrait != NO_TRAIT;
-		if(!strBuild.empty())
-			b.eBuild = (BuildTypes)GC.getInfoTypeForString(strBuild.c_str(), true);
-		// a wrong name must not turn into a bonus for everything
-		if(iKind == NUM_BONUS_KINDS || !bSource || (!strBuild.empty() && (b.eBuild == NO_BUILD || iKind != BONUS_SPEED)))
+		while(kResults.Step())
 		{
-			CUSTOMLOG("LaborPower_Bonuses: row left out: %s, %s, %s", strSource.c_str(), strKind.c_str(), strBuild.c_str());
-			continue;
+			const Bonus b = {(TechTypes)kResults.GetInt(4), (PolicyTypes)kResults.GetInt(5), (BuildingTypes)kResults.GetInt(6), (TraitTypes)kResults.GetInt(7), (BuildTypes)kResults.GetInt(8), kResults.GetInt(3)};
+			const bool bBuild = *kResults.GetText(2) != 0;
+			int iKind = 0;
+			while(iKind < NUM_BONUS_KINDS && strcmp(kResults.GetText(1), s_aszBonusKinds[iKind]) != 0)
+				iKind++;
+			// a wrong name must not turn into a bonus for everything
+			const char* szWhy = NULL;
+			if(iKind == NUM_BONUS_KINDS) szWhy = "unknown Kind";
+			else if(b.eTech == NO_TECH && b.ePolicy == NO_POLICY && b.eBuilding == NO_BUILDING && b.eTrait == NO_TRAIT) szWhy = "unknown SourceType";
+			else if(bBuild && b.eBuild == NO_BUILD) szWhy = "unknown BuildType";
+			else if(bBuild && iKind != BONUS_SPEED) szWhy = "BuildType goes only with SPEED";
+			else if(iKind == BONUS_ADOPTION_GIFT && b.ePolicy == NO_POLICY) szWhy = "ADOPTION_GIFT goes only with policies";
+			else if(iKind >= BONUS_ADOPTION_GIFT && b.iValue <= 0) szWhy = "Value must be above 0";
+			if(szWhy == NULL)
+				s_aaBonuses[iKind].push_back(b);
+			else
+				LeaveOut("LaborPower_Bonuses", kResults, szWhy);
 		}
-		s_aaBonuses[iKind].push_back(b);
+	}
+
+	// CvCityScaleEntry reads the caps
+	Database::Results kCaps;
+	if(GC.GetGameDatabase()->Execute(kCaps, "select CityScaleType, Cap, '' from CityScale_LaborPowerCap where CityScaleType not in (select Type from CityScales)"))
+	{
+		while(kCaps.Step())
+			LeaveOut("CityScale_LaborPowerCap", kCaps, "unknown CityScaleType");
 	}
 }
 
@@ -642,16 +729,7 @@ int CvLaborPower::Sum(BonusKind eKind, BuildTypes eBuild) const
 		const Bonus& b = aBonuses[i];
 		if(b.eBuild != NO_BUILD && b.eBuild != eBuild)
 			continue;
-		int iCount = 0;
-		if(b.eTech != NO_TECH)
-			iCount = GET_TEAM(m_pPlayer->getTeam()).GetTeamTechs()->HasTech(b.eTech) ? 1 : 0;
-		else if(b.ePolicy != NO_POLICY)
-			iCount = m_pPlayer->HasPolicy(b.ePolicy) && !m_pPlayer->GetPlayerPolicies()->IsPolicyBlocked(b.ePolicy) ? 1 : 0;
-		else if(b.eBuilding != NO_BUILDING)
-			iCount = m_pPlayer->countNumBuildings(b.eBuilding);
-		else
-			iCount = m_pPlayer->getLeaderType() != NO_LEADER && m_pPlayer->GetPlayerTraits()->HasTrait(b.eTrait) ? 1 : 0;
-		iSum += iCount * b.iValue;
+		iSum += CountSource(m_pPlayer, b, false) * b.iValue;
 	}
 	return iSum;
 }
@@ -663,7 +741,7 @@ int CvLaborPower::GetTrainingCost() const
 
 int CvLaborPower::GetTravelTurns() const
 {
-	return GC.getLABOR_POWER_TRAVEL_TURNS();
+	return std::max(0, GC.getLABOR_POWER_TRAVEL_TURNS() + Sum(BONUS_TRAVEL_TURNS));
 }
 
 int CvLaborPower::GetTransferTurns() const
@@ -708,11 +786,6 @@ int CvLaborPower::GetRoadStepTiles() const
 	return GC.getLABOR_POWER_ROAD_STEP_TILES();
 }
 
-int CvLaborPower::GetLostOnSiteTurns() const
-{
-	return GC.getLABOR_POWER_LOST_ON_SITE_TURNS();
-}
-
 int CvLaborPower::GetAIBonusShare() const
 {
 	return GC.getLABOR_POWER_AI_BONUS_SHARE();
@@ -721,21 +794,35 @@ int CvLaborPower::GetAIBonusShare() const
 //	--------------------------------------------------------------------------------
 //	Training
 //	--------------------------------------------------------------------------------
-UnitTypes CvLaborPower::GetTrainingUnit() const
+UnitTypes CvLaborPower::GetWorkerUnit() const
 {
-	const UnitClassTypes eClass = GetTables().eWorkerClass;
-	if(!IsEnabled() || eClass == NO_UNITCLASS || m_pPlayer->isMinorCiv() || m_pPlayer->isBarbarian())
-		return NO_UNIT;
-	return m_pPlayer->IsLostUC() ? (UnitTypes)GC.getUnitClassInfo(eClass)->getDefaultUnitIndex() : (UnitTypes)m_pPlayer->getCivilizationInfo().getCivilizationUnits(eClass);
+	const Tables& t = GetTables();
+	if(t.eWorkerClass == NO_UNITCLASS || m_pPlayer->IsLostUC())
+		return t.eDefaultWorker;
+	return (UnitTypes)m_pPlayer->getCivilizationInfo().getCivilizationUnits(t.eWorkerClass);
 }
 
-const char* CvLaborPower::WhyNotTrain(const CvCity* pCity) const
+UnitTypes CvLaborPower::GetTrainingUnit() const
+{
+	return IsEnabled() && !m_pPlayer->isMinorCiv() && !m_pPlayer->isBarbarian() ? GetWorkerUnit() : NO_UNIT;
+}
+
+bool CvLaborPower::IsPuppetWithoutTraining(const CvCity* pCity, bool bGold) const
+{
+	if(!pCity->IsPuppet())
+		return false;
+	const CvUnitEntry* pkUnit = GC.getUnitInfo(GetWorkerUnit());
+	const bool bMayBuy = m_pPlayer->GetPlayerTraits()->IsNoAnnexing() || m_pPlayer->IsAllowPuppetPurchase() || (pkUnit != NULL && pkUnit->IsPuppetPurchaseOverride());
+	return !(bGold && bMayBuy);
+}
+
+const char* CvLaborPower::WhyNotTrain(const CvCity* pCity, bool bGold) const
 {
 	if(m_pPlayer->isMinorCiv())
 		return "TXT_KEY_LABOR_POWER_WHY_CITY_STATE";
 	if(pCity == NULL || pCity->getOwner() != m_pPlayer->GetID() || GetTrainingUnit() == NO_UNIT)
 		return "TXT_KEY_LABOR_POWER_WHY_NO_LABOR_POWER";
-	if(pCity->IsPuppet())
+	if(IsPuppetWithoutTraining(pCity, bGold))
 		return "TXT_KEY_LABOR_POWER_WHY_PUPPET";
 	if(pCity->IsRazing())
 		return "TXT_KEY_LABOR_POWER_WHY_RAZING";
@@ -753,11 +840,11 @@ int CvLaborPower::CountQueued(const CvCity* pCity) const
 // The rules of CvCity::canTrain for this entry. A tooltip gets the reason instead of a refusal, as there
 bool CvLaborPower::CanTrain(const CvCity* pCity, UnitTypes eUnit, bool bContinue, bool bTestVisible, bool bWillPurchase, CvString* toolTipSink) const
 {
-	if(eUnit == NO_UNIT || eUnit != GetTrainingUnit() || pCity->IsPuppet())
+	if(eUnit == NO_UNIT || eUnit != GetTrainingUnit() || IsPuppetWithoutTraining(pCity, bWillPurchase))
 		return false;
 	if(bTestVisible)
 		return true;
-	const char* szWhy = WhyNotTrain(pCity);
+	const char* szWhy = WhyNotTrain(pCity, bWillPurchase);
 	if(szWhy == NULL && !bContinue && !bWillPurchase && GetRoom(pCity) <= CountQueued(pCity))
 		szWhy = "TXT_KEY_LABOR_POWER_WHY_CITY_FULL";
 	if(szWhy == NULL)
@@ -768,7 +855,7 @@ bool CvLaborPower::CanTrain(const CvCity* pCity, UnitTypes eUnit, bool bContinue
 
 bool CvLaborPower::Train(CvCity* pCity, bool bGold)
 {
-	if(WhyNotTrain(pCity) != NULL)
+	if(WhyNotTrain(pCity, bGold) != NULL)
 		return false;
 	pCity->ChangeLaborPower(1);
 	NumbersChanged();
@@ -797,14 +884,19 @@ void CvLaborPower::CleanQueue(CvCity* pCity) const
 	}
 }
 
-// Does enough work wait for one more laborer? Urgent: much work and nobody free. The computer does not ask while the empire is in danger
+// Does enough work wait for one more laborer? Urgent: much work and nobody free. Never while a strategy with NoLaborPowerTraining is on
 bool CvLaborPower::WantsTraining(const CvCity* pCity, bool bUrgent) const
 {
 	if(WhyNotTrain(pCity) != NULL)
 		return false;
-	const MilitaryAIStrategyTypes eCritical = (MilitaryAIStrategyTypes)GC.getInfoTypeForString("MILITARYAISTRATEGY_EMPIRE_DEFENSE_CRITICAL", true);
-	if(eCritical != NO_MILITARYAISTRATEGY && m_pPlayer->GetMilitaryAI()->IsUsingStrategy(eCritical))
-		return false;
+	CvMilitaryAI* pMilitaryAI = m_pPlayer->GetMilitaryAI();
+	CvMilitaryAIStrategyXMLEntries* pStrategies = pMilitaryAI->GetMilitaryAIStrategies();
+	for(int i = 0; i < pStrategies->GetNumMilitaryAIStrategies(); i++)
+	{
+		const CvMilitaryAIStrategyXMLEntry* pStrategy = pStrategies->GetEntry(i);
+		if(pStrategy != NULL && pStrategy->IsNoLaborPowerTraining() && pMilitaryAI->IsUsingStrategy((MilitaryAIStrategyTypes)i))
+			return false;
+	}
 	const int iCity = pCity->GetID();
 	const int iLaborers = pCity->GetLaborPower() + GetIncoming(iCity);
 	std::map<int, Waiting> kWaiting;
@@ -842,7 +934,7 @@ void CvLaborPower::DoTurn()
 	const int iNow = Now();
 	RemoveWorkers();
 	UpdateLaborers();
-	UpdateSites(true);
+	UpdateSites();
 	Assign(iNow);
 	Work();
 	// People see at once what the laborers do next and can change it before the work begins
@@ -913,8 +1005,9 @@ void CvLaborPower::UpdateLaborers()
 	}
 }
 
-// Laborers finish what they began, unless the enemy comes, the job is gone or the tile is another city's work now
-void CvLaborPower::UpdateSites(bool bWork)
+// Laborers finish what they began, unless the enemy comes, the job is gone or the tile is another city's work now. Then they are
+// free for other work, and no enemy costs a laborer
+void CvLaborPower::UpdateSites()
 {
 	std::vector<int> aiSites;
 	for(std::map<int, Site>::iterator it = m_kSites.begin(); it != m_kSites.end(); ++it)
@@ -929,11 +1022,6 @@ void CvLaborPower::UpdateSites(bool bWork)
 		const int iPlot = aiSites[i];
 		CvPlot* pPlot = PlotOf(iPlot);
 		Site& kSite = m_kSites[iPlot];
-		if(bWork && IsEnemyOn(pPlot))
-		{
-			LoseSite(iPlot);
-			continue;
-		}
 		bool bWanted = true;
 		if(kSite.iStep == STEP_ORDER)
 		{
@@ -1141,9 +1229,9 @@ bool CvLaborPower::Advance(CvPlot* pPlot, BuildTypes eBuild, int iLaborers, int 
 		return false;
 	// Only an ordinary terrain job completed by the scheduler grants permission
 	// to upgrade. A manual order that takes over the same job does not.
-	const Tables& t = GetTables();
-	const bool bTerrain = bAutomatic && (eBuild == t.eFarm || eBuild == t.ePost || eBuild == t.eMine || eBuild == t.eMill || eBuild == t.eFishery || eBuild == t.eGasRig)
-		&& eImprovement != NO_IMPROVEMENT && !GC.getImprovementInfo(eImprovement)->IsSpecificCivRequired();
+	bool bTerrain = false;
+	for(uint i = 0; i < s_aTerrainBuilds.size() && bAutomatic && !bTerrain; i++)
+		bTerrain = s_aTerrainBuilds[i].eBuild == eBuild;
 	if(!pPlot->ChangeBuildProgressInternal(eBuild, iWork, m_pPlayer->GetID(), bTerrain))
 	{
 		if(bNew && (eImprovement != NO_IMPROVEMENT || eRoute != NO_ROUTE) && pPlot->isVisible(GC.getGame().getActiveTeam(), true))
@@ -1719,48 +1807,6 @@ bool CvLaborPower::IsBeginningNextDoor(const Job& kJob) const
 	return false;
 }
 
-// The enemy walks onto a site: the laborers there run and are missing at home. Those on the way turn back
-void CvLaborPower::LoseSite(int iPlot)
-{
-	const int iNow = Now();
-	int iLost = 0;
-	for(uint i = 0; i < m_aLaborers.size(); i++)
-	{
-		Laborer& c = m_aLaborers[i];
-		if(c.iPlot != iPlot)
-			continue;
-		const bool bThere = c.iFree <= iNow;
-		Leave(c);
-		if(!bThere)
-			continue;
-		c.iFree = iNow + GetLostOnSiteTurns();
-		c.bLost = true;
-		iLost++;
-	}
-	m_kSites.erase(iPlot);
-	if(iLost > 0)
-		GAMEEVENTINVOKE_HOOK(GAMEEVENT_LaborPowerLost, m_pPlayer->GetID(), iLost, PlotOf(iPlot)->getX(), PlotOf(iPlot)->getY(), GetLostOnSiteTurns());
-}
-
-void CvLaborPower::UnitEntered(const CvUnit* pUnit, const CvPlot* pPlot)
-{
-	if(!pUnit->IsCombatUnit() || !IsEnabled())
-		return;
-	const int iPlot = pPlot->GetPlotIndex();
-	for(int i = 0; i < MAX_CIV_PLAYERS; i++)
-	{
-		CvPlayer& kPlayer = GET_PLAYER((PlayerTypes)i);
-		if(!kPlayer.isAlive() || !atWar(kPlayer.getTeam(), pUnit->getTeam()))
-			continue;
-		CvLaborPower* pLaborPower = kPlayer.GetLaborPower();
-		if(pLaborPower->m_kSites.find(iPlot) != pLaborPower->m_kSites.end())
-		{
-			pLaborPower->LoseSite(iPlot);
-			kPlayer.UpdateLaborPowerSync();
-		}
-	}
-}
-
 // What the player wanted for a tile of a city ends with the tile. An order for land outside comes after the
 // loss and stays, and so do the plans of roads that cross the tile
 void CvLaborPower::PlotLost(int iPlot)
@@ -1817,15 +1863,14 @@ bool CvLaborPower::IsSpecialAccess(const CvPlot* pPlot) const
 
 bool CvLaborPower::CanWorkAtSea() const
 {
-	return s_aaBonuses[BONUS_AT_SEA].empty() || m_pPlayer->GetPlayerTraits()->IsEmbarkedAllWater() || Sum(BONUS_AT_SEA) > 0;
+	return s_aaBonuses[BONUS_AT_SEA].empty() || Sum(BONUS_AT_SEA) > 0;
 }
 
+// Also where the player sees nothing: many sites outside of own land lie in the fog, and nobody works beside the enemy there
 bool CvLaborPower::IsEnemyOn(const CvPlot* pPlot) const
 {
 	const TeamTypes eTeam = m_pPlayer->getTeam();
 	const IDInfo* pNode = pPlot->headUnitNode();
-	if(pNode == NULL || !pPlot->isVisible(eTeam))
-		return false;
 	while(pNode != NULL)
 	{
 		const CvUnit* pUnit = ::getUnit(*pNode);
@@ -1888,15 +1933,21 @@ bool CvLaborPower::IsRepairOfBuildable(const CvPlot* pPlot) const
 {
 	if(!pPlot->IsImprovementPillaged() || pPlot->getImprovementType() == NO_IMPROVEMENT)
 		return false;
-	const Tables& t = GetTables();
-	for(uint i = 0; i < t.abWorkerBuild.size(); i++)
+	const std::vector<bool>& abBuild = GetWorkerBuilds(GetWorkerUnit()).abBuild;
+	for(uint i = 0; i < abBuild.size(); i++)
 	{
 		const BuildTypes eBuild = (BuildTypes)i;
-		if(t.abWorkerBuild[i] && GC.getBuildInfo(eBuild)->getImprovement() == pPlot->getImprovementType()
+		if(abBuild[i] && GC.getBuildInfo(eBuild)->getImprovement() == pPlot->getImprovementType()
 			&& m_pPlayer->canBuild(pPlot, eBuild, false, false, false /*bTestGold*/, true, true /*bIgnoreSame*/))
 			return true;
 	}
 	return false;
+}
+
+// A city-state lets everybody in while there is peace, so a player can build roads there without open borders. The computer does not plan any
+bool CvLaborPower::IsMinorLandForRoads(const CvPlot* pPlot) const
+{
+	return !IsAI() && pPlot->isOwned() && GET_PLAYER(pPlot->getOwner()).isMinorCiv() && !IsEnemyLand(pPlot);
 }
 
 // After CvPlayer::canBuild, which knows from Improvements and Builds whether an improvement may stand in this land
@@ -1921,7 +1972,8 @@ const char* CvLaborPower::WhyNotLand(const CvPlot* pPlot, BuildTypes eBuild, int
 	{
 		// A repair of what the player may build here is open like the build itself, but only by an order
 		const bool bLikeBuild = bImprovement || (bRepair && iStep == STEP_ORDER && IsRepairOfBuildable(pPlot));
-		return IsSpecialAccess(pPlot) || (bLikeBuild && !IsAI() && GET_PLAYER(pPlot->getOwner()).isMinorCiv()) ? NULL : "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
+		const bool bRoadWork = bRoute || (bRepair && pPlot->IsRoutePillaged() && !pPlot->IsImprovementPillaged());
+		return IsSpecialAccess(pPlot) || (bRoadWork && IsMinorLandForRoads(pPlot)) || (bLikeBuild && !IsAI() && GET_PLAYER(pPlot->getOwner()).isMinorCiv()) ? NULL : "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
 	}
 	if(!IsOwnTroopNear(pPlot))
 		return "TXT_KEY_LABOR_POWER_WHY_NO_TROOP";
@@ -2038,11 +2090,6 @@ BuildTypes CvLaborPower::GetUniqueBuild(CvPlot* pPlot, ResourceTypes eResource) 
 	UniqueBuilds::const_iterator it = s_uniqueBuilds.find(m_pPlayer->getCivilizationType());
 	if(it == s_uniqueBuilds.end())
 		return NO_BUILD;
-	const UnitTypes eWorker = GetTrainingUnit();
-	CvUnitEntry* pkWorker = eWorker == NO_UNIT ? NULL : GC.getUnitInfo(eWorker);
-	if(!pkWorker)
-		return NO_BUILD;
-	const Tables& t = GetTables();
 	const bool bAI = IsAI();
 	const FeatureTypes eFeature = pPlot->getFeatureType();
 	for(uint i = 0; i < it->second.size(); i++)
@@ -2055,16 +2102,32 @@ BuildTypes CvLaborPower::GetUniqueBuild(CvPlot* pPlot, ResourceTypes eResource) 
 		if(bAI && !kBuild.PassesAIChance(pPlot->GetPlotIndex()))
 			continue;
 		const BuildTypes eBuild = kBuild.eBuild;
-		if(!IsLaborPowerBuild(eBuild) || !pkWorker->GetBuilds(eBuild))
+		if(!IsLaborPowerBuild(eBuild))
 			continue;
 		CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
 		CvImprovementEntry* pkImp = GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
 		if(eResource != NO_RESOURCE && (!pkImp->IsImprovementResourceTrade(eResource) || pkBuild->isResourceRemove(eResource)))
 			continue;
-		if(eResource == NO_RESOURCE && eFeature != NO_FEATURE && (eFeature == t.eForest || eFeature == t.eJungle) && pkBuild->isFeatureRemove(eFeature))
+		if(eResource == NO_RESOURCE && s_kKeptFeatures.count(eFeature) && pkBuild->isFeatureRemove(eFeature))
 			continue;
 		if(m_pPlayer->canBuild(pPlot, eBuild))
 			return eBuild;
+	}
+	return NO_BUILD;
+}
+
+// The first row of LaborPower_TerrainBuilds that fits the tile and that the laborers can build there
+BuildTypes CvLaborPower::GetTerrainBuild(CvPlot* pPlot, bool bResource, bool& bClears) const
+{
+	const FeatureTypes eFeature = s_kKeptFeatures.count(pPlot->getFeatureType()) ? pPlot->getFeatureType() : NO_FEATURE;
+	for(uint i = 0; i < s_aTerrainBuilds.size(); i++)
+	{
+		const TerrainBuild& k = s_aTerrainBuilds[i];
+		if(k.eFeature != eFeature || (k.eTerrain != NO_TERRAIN && k.eTerrain != pPlot->getTerrainType()) || (k.iHills >= 0 && (k.iHills != 0) != pPlot->isHills())
+			|| (k.bOnlyMinorCivs && !m_pPlayer->isMinorCiv()) || (bResource && (k.bClears || pPlot->isWater())) || !IsLaborPowerBuild(k.eBuild) || !m_pPlayer->canBuild(pPlot, k.eBuild))
+			continue;
+		bClears = k.bClears;
+		return k.eBuild;
 	}
 	return NO_BUILD;
 }
@@ -2082,7 +2145,7 @@ BuildTypes CvLaborPower::GetWantedBuild(CvPlot* pPlot, int& iStep) const
 }
 
 // Repair first. On empty land try a resource connection, then a unique,
-// then the original terrain rules. Only automatic terrain builds may be replaced:
+// then LaborPower_TerrainBuilds. Only automatic terrain builds may be replaced:
 // by a unique, or by the connection of a strategic resource that came to light.
 BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 {
@@ -2090,7 +2153,7 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	if(!IsEnabled() || !IsOwnLand(pPlot) || pPlot->isCity() || pPlot->isMountain() || pPlot->isImpassable() || IsLeftAlone(pPlot))
 		return NO_BUILD;
 
-	const Tables& t = GetTables();
+	const WorkerBuilds& w = GetWorkerBuilds(GetWorkerUnit());
 	BuildTypes eBuild = NO_BUILD;
 	bool bResource = false;
 	bool bRebuild = false;
@@ -2100,8 +2163,8 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	const ResourceTypes eResource = pPlot->getResourceType(m_pPlayer->getTeam());
 	if(pPlot->IsImprovementPillaged() || pPlot->IsRoutePillaged())
 	{
-		if(m_pPlayer->canBuild(pPlot, t.eRepair))
-			eBuild = t.eRepair;
+		if(m_pPlayer->canBuild(pPlot, w.eRepair))
+			eBuild = w.eRepair;
 	}
 	if(eBuild == NO_BUILD && pPlot->getImprovementType() != NO_IMPROVEMENT)
 	{
@@ -2123,13 +2186,13 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 				return NO_BUILD;
 		}
 	}
-	if(eBuild == NO_BUILD && eFeature != NO_FEATURE && eFeature == t.eFalloutFeature && m_pPlayer->canBuild(pPlot, t.eFallout))
-		eBuild = t.eFallout;
+	if(eBuild == NO_BUILD && eFeature != NO_FEATURE && eFeature == (FeatureTypes)GC.getNUKE_FEATURE() && m_pPlayer->canBuild(pPlot, w.eFallout))
+		eBuild = w.eFallout;
 	if(eBuild == NO_BUILD && eResource != NO_RESOURCE)
 	{
 		// without the technology the tile waits for its own improvement
 		int iBest = MAX_INT;
-		const std::vector<BuildTypes>& aeBuilds = t.aaResourceBuilds[eResource];
+		const std::vector<BuildTypes>& aeBuilds = w.aaResourceBuilds[eResource];
 		for(uint i = 0; i < aeBuilds.size(); i++)
 		{
 			if(!m_pPlayer->canBuild(pPlot, aeBuilds[i]))
@@ -2151,32 +2214,10 @@ BuildTypes CvLaborPower::ChooseAutomaticBuild(CvPlot* pPlot, int& iStep) const
 	}
 	if(eBuild == NO_BUILD && eResource == NO_RESOURCE)
 		eBuild = GetUniqueBuild(pPlot, NO_RESOURCE);
-	if(eBuild == NO_BUILD && !pPlot->isWater())
+	if(eBuild == NO_BUILD)
 	{
-		BuildTypes aeList[2] = {t.eFarm, t.ePost};
-		if(eFeature != NO_FEATURE && eFeature == t.eForest) { aeList[0] = t.eMill; aeList[1] = NO_BUILD; }
-		else if(eFeature != NO_FEATURE && eFeature == t.eJungle) { aeList[0] = t.ePost; aeList[1] = NO_BUILD; }
-		else if(pPlot->isHills()) { aeList[0] = t.eMine; aeList[1] = NO_BUILD; }
-		const bool bKeep = eFeature != NO_FEATURE && (eFeature == t.eForest || eFeature == t.eJungle);
-		for(int i = 0; i < 2 && eBuild == NO_BUILD; i++)
-		{
-			if(aeList[i] != NO_BUILD && m_pPlayer->canBuild(pPlot, aeList[i]) && !(bKeep && GC.getBuildInfo(aeList[i])->isFeatureRemove(eFeature)))
-				eBuild = aeList[i];
-		}
-		if(eBuild == NO_BUILD && m_pPlayer->isMinorCiv() && eFeature != NO_FEATURE && eFeature == t.eJungle && eResource == NO_RESOURCE
-			&& pPlot->getImprovementType() == NO_IMPROVEMENT && t.eFarm != NO_BUILD && m_pPlayer->canBuild(pPlot, t.eFarm))
-		{
-			eBuild = t.eFarm;
-			bClear = true;
-		}
-	}
-	if(eBuild == NO_BUILD && pPlot->isWater() && eResource == NO_RESOURCE)
-	{
-		if(t.eFishery != NO_BUILD && m_pPlayer->canBuild(pPlot, t.eFishery))
-			eBuild = t.eFishery;
-		else if(t.eGasRig != NO_BUILD && m_pPlayer->canBuild(pPlot, t.eGasRig))
-			eBuild = t.eGasRig;
-		bSea = eBuild != NO_BUILD;
+		eBuild = GetTerrainBuild(pPlot, eResource != NO_RESOURCE, bClear);
+		bSea = eBuild != NO_BUILD && pPlot->isWater();
 	}
 	if(!IsBuildDomainValid(pPlot, eBuild) || (pPlot->isWater() && !CanWorkAtSea()))
 		return NO_BUILD;
@@ -2260,15 +2301,8 @@ const CvCity* CvLaborPower::GetSupplier(const CvPlot* pPlot, BuildTypes eBuild, 
 // Work of one laborer in a turn: the speed of the player's worker unit with all its bonuses
 int CvLaborPower::GetRate(BuildTypes eBuild, const CvCity* pCity, int iTurn) const
 {
-	const UnitClassTypes eClass = GetTables().eWorkerClass;
-	int iRate = 100;
-	if(eClass != NO_UNITCLASS)
-	{
-		const UnitTypes eUnit = GetTrainingUnit();		// city-states train none, but have a unit of their own
-		CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit != NO_UNIT ? eUnit : m_pPlayer->GetCivUnit(eClass));
-		if(pkUnit != NULL)
-			iRate = pkUnit->GetWorkRate();
-	}
+	CvUnitEntry* pkUnit = GC.getUnitInfo(GetWorkerUnit());
+	int iRate = pkUnit != NULL ? pkUnit->GetWorkRate() : 100;
 
 	const int iSpeed = 100 + m_pPlayer->getWorkerSpeedModifier() + m_pPlayer->GetPlayerTraits()->GetWorkerSpeedModifier() + Sum(BONUS_SPEED, eBuild);
 	iRate = iRate * std::max(0, iSpeed) / 100;
@@ -2345,12 +2379,12 @@ bool CvLaborPower::NeedsRoad(const CvPlot* pPlot, RouteTypes eRoute) const
 
 BuildTypes CvLaborPower::GetRoadBuild(const CvPlot* pPlot, RouteTypes eRoute) const
 {
-	const Tables& t = GetTables();
+	const WorkerBuilds& w = GetWorkerBuilds(GetWorkerUnit());
 	// a broken road of the same kind is repaired, unless a broken improvement would be repaired first
 	if(pPlot->IsRoutePillaged() && !pPlot->IsImprovementPillaged() && GC.getRouteInfo(pPlot->getRouteType())->getValue() >= GC.getRouteInfo(eRoute)->getValue())
-		return t.eRepair;
-	for(uint i = 0; i < t.abWorkerBuild.size(); i++)
-		if(t.abWorkerBuild[i] && GC.getBuildInfo((BuildTypes)i)->getRoute() == eRoute) return (BuildTypes)i;
+		return w.eRepair;
+	for(uint i = 0; i < w.abBuild.size(); i++)
+		if(w.abBuild[i] && GC.getBuildInfo((BuildTypes)i)->getRoute() == eRoute) return (BuildTypes)i;
 	return NO_BUILD;
 }
 
@@ -2365,7 +2399,9 @@ RouteTypes CvLaborPower::GetUsableRoute(RouteTypes eRoute) const
 bool CvLaborPower::FindRoad(CvPlot* pFrom, CvPlot* pTo, RouteTypes eRoute, std::vector<int>& aiPlots) const
 {
 	const int iFlags = m_pPlayer->GetID() | ((eRoute + 1) << 8) | PATH_BUILD_ROUTE_BY_LABOR_POWER;
-	if(!GC.GetBuildRouteFinder().GeneratePath(pFrom->getX(), pFrom->getY(), pTo->getX(), pTo->getY(), iFlags))
+	// through the land of a city-state without open borders only if there is no other way
+	if(!GC.GetBuildRouteFinder().GeneratePath(pFrom->getX(), pFrom->getY(), pTo->getX(), pTo->getY(), iFlags)
+		&& (IsAI() || !GC.GetBuildRouteFinder().GeneratePath(pFrom->getX(), pFrom->getY(), pTo->getX(), pTo->getY(), iFlags | PATH_BUILD_ROUTE_CITY_STATES)))
 		return false;
 	for(CvAStarNode* pNode = GC.GetBuildRouteFinder().GetLastNode(); pNode != NULL; pNode = pNode->m_pParent)
 	{
@@ -2383,9 +2419,10 @@ const char* CvLaborPower::PreviewRoad(const std::vector<CvPlot*>& apPoints, Rout
 	r.iTiles = r.iUpkeep = r.iOwn = r.iNeutral = r.iEnemy = 0;
 	r.iTurns = r.iPoint = -1;
 	r.eEnemy = NO_PLAYER;
+	r.eRoute = NO_ROUTE;
 	if(!IsEnabled() || m_pPlayer->getNumCities() == 0)
 		return "TXT_KEY_LABOR_POWER_WHY_NO_LABOR_POWER";
-	eRoute = GetUsableRoute(eRoute);
+	eRoute = r.eRoute = GetUsableRoute(eRoute);
 	if(eRoute == NO_ROUTE)
 		return "TXT_KEY_LABOR_POWER_WHY_NO_ROAD_TECH";
 	if(apPoints.size() < 2)
@@ -2398,7 +2435,7 @@ const char* CvLaborPower::PreviewRoad(const std::vector<CvPlot*>& apPoints, Rout
 		r.iPoint = (int)i;
 		if(pPoint == NULL || (i > 0 && pPoint == apPoints[i - 1]) || !pPoint->isRevealed(eTeam) || pPoint->isWater() || pPoint->isImpassable() || (pPoint->isMountain() && !pPoint->isCity()))
 			return "TXT_KEY_LABOR_POWER_WHY_NO_PATH";
-		const bool bClosed = pPoint->isOwned() && !IsOwnLand(pPoint) && !IsEnemyLand(pPoint) && !IsSpecialAccess(pPoint);
+		const bool bClosed = pPoint->isOwned() && !IsOwnLand(pPoint) && !IsEnemyLand(pPoint) && !IsSpecialAccess(pPoint) && !IsMinorLandForRoads(pPoint);
 		if(i == 0 && bClosed)
 			return "TXT_KEY_LABOR_POWER_WHY_NO_WAR";
 		std::vector<int> aiPart;
@@ -2615,7 +2652,7 @@ bool CvLaborPower::MoveOrder(CvPlot* pPlot, int iRoad, int iMove)
 		(aQueue[i].bRoad ? m_aRoads[aQueue[i].iIndex].iRank : m_aOrders[aQueue[i].iIndex].iRank) = aiRanks[i];
 	if(kItem.bRoad)
 		m_aRoads[kItem.iIndex].bUrgent = !kItem.bLater;
-	UpdateSites(false);
+	UpdateSites();
 	return Done();
 }
 
@@ -2887,41 +2924,96 @@ bool CvLaborPower::SuggestRoad(CvCity* pCity, CvPlot*& pFrom, RoadPreview& kPrev
 //	--------------------------------------------------------------------------------
 //	Rewards
 //	--------------------------------------------------------------------------------
-CvPlot* CvLaborPower::GetRewardPlot(const CvPlot* pNear, BuildTypes& eBuild) const
+CvCity* CvLaborPower::GetRewardCity(const CvPlot* pNear) const
 {
-	CityJobs kJobs;
-	CollectJobs(kJobs, Now());
-	const Job* pBest = NULL;
+	CvCity* pBest = NULL;
+	bool bBestRoom = false;
 	int iBest = MAX_INT;
-	for(CityJobs::const_iterator it = kJobs.begin(); it != kJobs.end(); ++it)
+	int iLoop;
+	for(CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
 	{
-		const CvCity* pCity = m_pPlayer->getCity(it->first);
+		if(pCity->IsRazing())
+			continue;
+		const bool bRoom = GetRoom(pCity) > 0;
 		const int iDistance = plotDistance(pNear->getX(), pNear->getY(), pCity->getX(), pCity->getY());
-		for(uint i = 0; i < it->second.size() && iDistance < iBest; i++)
+		if(bRoom == bBestRoom ? iDistance < iBest : bRoom)
 		{
-			const Job& j = it->second[i];
-			// Replacements and resource creation must take normal construction time.
-			// Water without a resource is only for idle laborers.
-			if(!j.aiArrival.empty() || j.iStep == STEP_SEA || (!j.bRepair && j.pPlot->getImprovementType() != NO_IMPROVEMENT))
-				continue;
-			const ImprovementTypes eImp = (ImprovementTypes)GC.getBuildInfo(j.eBuild)->getImprovement();
-			if(eImp != NO_IMPROVEMENT && GC.getImprovementInfo(eImp)->GetCreateItemMod() > 2)
-				continue;
+			pBest = pCity;
+			bBestRoom = bRoom;
 			iBest = iDistance;
-			pBest = &j;
 		}
 	}
-	if(pBest == NULL)
-		return NULL;
-	eBuild = pBest->eBuild;
-	return pBest->pPlot;
+	return pBest;
 }
 
-CvPlot* CvLaborPower::FinishRewardPlot(const CvPlot* pNear)
+CvCity* CvLaborPower::GiveReward(const CvPlot* pNear)
 {
-	BuildTypes eBuild = NO_BUILD;
-	CvPlot* pPlot = GetRewardPlot(pNear, eBuild);
-	if(pPlot != NULL)
-		Advance(pPlot, eBuild, 1, pPlot->getBuildTime(eBuild, m_pPlayer->GetID()), false);
-	return pPlot;
+	CvCity* pCity = GetRewardCity(pNear);
+	if(pCity == NULL)
+		return NULL;
+	pCity->ChangeLaborPower(1);
+	NumbersChanged();
+	GAMEEVENTINVOKE_HOOK(GAMEEVENT_LaborPowerGained, m_pPlayer->GetID(), 1, pCity->getX(), pCity->getY());
+	return pCity;
+}
+
+void CvLaborPower::PolicyAdopted(PolicyTypes ePolicy)
+{
+	int iGift = 0;
+	const std::vector<Bonus>& aGifts = s_aaBonuses[BONUS_ADOPTION_GIFT];
+	for(uint i = 0; i < aGifts.size(); i++)
+		if(aGifts[i].ePolicy == ePolicy) iGift += aGifts[i].iValue;
+	Give(m_pPlayer->getCapitalCity(), iGift);
+}
+
+void CvLaborPower::CityFounded(CvCity* pCity)
+{
+	int iGift = 0;
+	const std::vector<Bonus>& aGifts = s_aaBonuses[BONUS_NEW_CITY_GIFT];
+	for(uint i = 0; i < aGifts.size(); i++)
+		if(CountSource(m_pPlayer, aGifts[i], true) > 0) iGift += aGifts[i].iValue;
+	Give(pCity, iGift);
+}
+
+// The turn of the game decides, so nothing has to be saved. The laborers of one city find work before the next city gets its own
+void CvLaborPower::DoRefills()
+{
+	if(!IsEnabled() || !m_pPlayer->isAlive() || m_pPlayer->isBarbarian())
+		return;
+	const std::vector<Bonus>& aRefills = s_aaBonuses[BONUS_REFILL_INTERVAL];
+	for(uint i = 0; i < aRefills.size(); i++)
+	{
+		if(Now() % aRefills[i].iValue != 0 || CountSource(m_pPlayer, aRefills[i], true) <= 0)
+			continue;
+		int iLoop;
+		for(CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
+			if(GetRoom(pCity) > 0 && !pCity->IsRazing()) Give(pCity, 1);
+	}
+}
+
+void CvLaborPower::Give(CvCity* pCity, int iCount)
+{
+	if(pCity == NULL || iCount <= 0 || !IsEnabled())
+		return;
+	pCity->ChangeLaborPower(iCount);
+	NumbersChanged();
+}
+
+// Takes the place of "fewer than one worker for four cities": fewer than one city in four has enough laborers.
+// A city lacks them if it is below its cap and work waits there. Empty water is no such work
+bool CvLaborPower::IsShortOfLaborers() const
+{
+	std::map<int, Waiting> kWaiting;
+	CountWaiting(kWaiting);
+	int iCities = 0;
+	int iEnough = 0;
+	int iLoop;
+	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
+	{
+		const Waiting& n = kWaiting[pCity->GetID()];
+		iCities++;
+		if(pCity->IsRazing() || GetRoom(pCity) <= 0 || n.iAll <= n.iSea)
+			iEnough++;
+	}
+	return iEnough * 4 < iCities;
 }

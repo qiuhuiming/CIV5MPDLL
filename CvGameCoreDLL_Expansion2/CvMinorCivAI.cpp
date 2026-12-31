@@ -13311,12 +13311,11 @@ bool CvMinorCivAI::CanMajorBullyUnit(PlayerTypes ePlayer, int iSpecifiedBullyMet
 	}
 #endif				
 	
-	// Laborers in place of workers: the city-state improves a tile for the bully
+	// A laborer in place of the worker: a city of the bully must take it
 	if(CvLaborPower::IsEnabled())
 	{
-		BuildTypes eBuild = NO_BUILD;
 		const CvCity* pCapital = GetPlayer()->getCapitalCity();
-		if(pCapital == NULL || GET_PLAYER(ePlayer).GetLaborPower()->GetRewardPlot(pCapital->plot(), eBuild) == NULL)
+		if(pCapital == NULL || GET_PLAYER(ePlayer).GetLaborPower()->GetRewardCity(pCapital->plot()) == NULL)
 			return false;
 	}
 
@@ -13428,7 +13427,7 @@ void CvMinorCivAI::DoMajorBullyUnit(PlayerTypes eBully, UnitTypes eUnitType)
 
 		if(CvLaborPower::IsWorker(eUnitType))
 		{
-			CvPlot* pReward = GET_PLAYER(eBully).GetLaborPower()->FinishRewardPlot(pCapital->plot());
+			const CvCity* pReward = GET_PLAYER(eBully).GetLaborPower()->GiveReward(pCapital->plot());
 			DoBulliedByMajorReaction(eBully, GetBullyInfluenceLoss(eBully, GC.getMINOR_FRIENDSHIP_DROP_BULLY_WORKER_SUCCESS()));
 #if defined(MOD_EVENTS_MINORS_INTERACTION)
 			if (MOD_EVENTS_MINORS_INTERACTION && pReward != NULL) {

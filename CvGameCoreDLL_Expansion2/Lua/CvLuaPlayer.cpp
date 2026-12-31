@@ -19049,12 +19049,11 @@ int CvLuaPlayer::lLaborPowerCancelRoad(lua_State* L)
 	pkPlayer->GetLaborPower()->CancelRoad(LaborPowerArg(L, 2));
 	return LaborPowerOrdered(pkPlayer);
 }
-// Run the existing Lua tile rules once per client at the same point in the command stream.
+// Run the Lua tile rules of a mod once per client at the same point in the command stream. The mod checks who may use them.
 int CvLuaPlayer::lLaborPowerAutomation(lua_State* L)
 {
 	CvPlayer* pkPlayer = GetInstance(L);
-	const TechTypes eTech = (TechTypes)GC.getInfoTypeForString("TECH_AUTOMATION_T", true);
-	if(!CvLaborPower::IsEnabled() || !pkPlayer->isAlive() || !pkPlayer->isHuman() || eTech == NO_TECH || !pkPlayer->HasTech(eTech))
+	if(!CvLaborPower::IsEnabled() || !pkPlayer->isAlive() || !pkPlayer->isHuman())
 		return LaborPowerOrdered(pkPlayer);
 
 	GAMEEVENTINVOKE_HOOK(GAMEEVENT_LaborPowerAutomation, pkPlayer->GetID());
@@ -19249,7 +19248,7 @@ int CvLuaPlayer::lGetLaborPowerRoadPreview(lua_State* L)
 	lua_createtable(L, 0, 10);
 	LaborPowerText(L, "Why", szWhy);
 	if(szWhy == NULL)
-		LaborPowerPreview(L, pkPlayer, kPreview, eRoute == NO_ROUTE ? pkPlayer->getBestRoute() : eRoute);
+		LaborPowerPreview(L, pkPlayer, kPreview, kPreview.eRoute);
 	else if(kPreview.iPoint >= 0)
 		LaborPowerInt(L, "Point", kPreview.iPoint + 1);
 	return 1;
@@ -19319,12 +19318,13 @@ int CvLuaPlayer::lGetLaborPowerTile(lua_State* L)
 	{
 		const BuildTypes eBuild = (BuildTypes)i;
 		CvBuildInfo* pkBuild = GC.getBuildInfo(eBuild);
-		if(!CvLaborPower::IsLaborPowerBuild(eBuild) || !CvLaborPower::IsBuildDomainValid(pPlot, eBuild)
+		if(!pLaborPower->IsLaborPowerBuild(eBuild) || !CvLaborPower::IsBuildDomainValid(pPlot, eBuild)
 			|| (!pPlot->canBuild(eBuild, pkPlayer->GetID(), false, false) && !pLaborPower->IsBlockedNextDoor(pPlot, eBuild)))
 			continue;
-		// improvements of other civilizations
+		// improvements of other civilizations, unless the player may build them: a dual empire, a vassal, a captured capital
 		CvImprovementEntry* pkImprovement = pkBuild->getImprovement() == NO_IMPROVEMENT ? NULL : GC.getImprovementInfo((ImprovementTypes)pkBuild->getImprovement());
-		if(pkImprovement != NULL && pkImprovement->IsSpecificCivRequired() && pkImprovement->GetRequiredCivilization() != pkPlayer->getCivilizationType())
+		if(pkImprovement != NULL && pkImprovement->IsSpecificCivRequired() && pkImprovement->GetRequiredCivilization() != pkPlayer->getCivilizationType()
+			&& !pkPlayer->canBuild(NULL, eBuild, false, true))
 			continue;
 		const char* szWhy = pLaborPower->WhyNotBuild(pPlot, eBuild);
 		const TechTypes eTech = (TechTypes)pkBuild->getTechPrereq();
@@ -19515,7 +19515,7 @@ int CvLuaPlayer::lGetLaborPowerTraining(lua_State* L)
 	const int iQueued = pLaborPower->CountQueued(pCity);
 	const int iGold = pCity->GetPurchaseCost(eUnit);
 	const char* szWhy = pLaborPower->WhyNotTrain(pCity);
-	const char* szGold = szWhy;
+	const char* szGold = pLaborPower->WhyNotTrain(pCity, true);
 	if(szWhy == NULL && iRoom <= iQueued)
 		szWhy = "TXT_KEY_LABOR_POWER_WHY_CITY_FULL";
 	if(szGold == NULL && !pCity->IsCanPurchase(true, true, eUnit, NO_BUILDING, NO_PROJECT, YIELD_GOLD))

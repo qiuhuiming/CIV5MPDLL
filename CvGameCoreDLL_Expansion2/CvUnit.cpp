@@ -22055,7 +22055,6 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 #endif
 
 			pNewPlot->addUnit(this, bUpdate);
-			CvLaborPower::UnitEntered(this, pNewPlot);
 
 			pNewPlot->area()->changeUnitsPerPlayer(getOwner(), 1);
 			pNewCity = pNewPlot->getPlotCity();

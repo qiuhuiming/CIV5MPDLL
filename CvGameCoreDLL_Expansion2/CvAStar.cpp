@@ -2935,7 +2935,7 @@ int BuildRouteValid(CvAStarNode* parent, CvAStarNode* node, int data, const void
 			return FALSE;
 		}
 
-		if(!GET_PLAYER(eMinorPlayer).GetMinorCivAI()->IsActiveQuestForPlayer(eMajorPlayer, g_QuestTypeIDs.ROUTE))
+		if(!(iFlags & PATH_BUILD_ROUTE_CITY_STATES) && !GET_PLAYER(eMinorPlayer).GetMinorCivAI()->IsActiveQuestForPlayer(eMajorPlayer, g_QuestTypeIDs.ROUTE))
 		{
 			return FALSE;
 		}
