@@ -155,11 +155,12 @@ bool Project(const View& v, Corner c, float offset, Point& pixel)
 }
 
 // How a name is set on its path. 'held' names were on screen in the last frame: they may be cut by the screen edge,
-// and the looser limits keep a small change of perspective from dropping them.
+// and the looser limits keep a small change of perspective from dropping them. A 'fading' name no longer fits: it only has
+// to keep its place on the land until it is gone.
 struct Setting
 {
 	float growth;
-	bool held, vertical;
+	bool held, vertical, fading;
 };
 
 // One explored stretch of a path near the view. Interpolate by screen distance. Equal steps in hex or
@@ -193,12 +194,20 @@ struct Line
 			distance[i] = distance[i-1] + (points[i] - points[i-1]).length();
 	}
 
+	// Past its ends the line goes on straight, for a fading name that has become longer than the line.
 	Point at(float s) const
 	{
-		if(s <= 0) return points.front();
-		if(s >= distance.back()) return points.back();
+		if(s <= 0) return beyond(points[0], points[1], s);
+		if(s >= distance.back()) return beyond(points.back(), points[points.size()-2], distance.back() - s);
 		const size_t i = size_t(std::upper_bound(distance.begin(), distance.end(), s) - distance.begin());
 		return points[i-1] + (points[i] - points[i-1]) * ((s-distance[i-1]) / (distance[i]-distance[i-1]));
+	}
+
+	static Point beyond(Point end, Point inner, float s)   // s <= 0
+	{
+		const Point d = inner - end;
+		const float len = d.length();
+		return len > 0 ? end + d * (s / len) : end;
 	}
 
 	// Sets style.vertical and, for a held name, clipped.
@@ -219,12 +228,12 @@ struct Line
 		const float spacing = larger * larger * (1 + look.spread * style.growth) *
 			(english ? 0.72f * plain : (std::min)(2.25f * plain, look.gap * plain + look.gapPitch * pitch));
 		const float half = 0.5f * spacing * float(name.size()-1);
-		if(mid < half+em || distance.back()-mid < half+em)
+		if(!style.fading && (mid < half+em || distance.back()-mid < half+em))
 			return false;
 		const float opacity = (std::min)(0.97f, (pitch/scale - 9) * 0.16f);
 		const Point axis = at(mid+half) - at(mid-half);
 		const float steep = !style.held ? 1.4f : style.vertical ? 1.2f : 1.6f;
-		const bool vertical = !english && std::abs(axis.y) > steep * std::abs(axis.x);
+		const bool vertical = style.fading ? style.vertical : !english && std::abs(axis.y) > steep * std::abs(axis.x);
 		const float dir = (vertical ? axis.y : axis.x) < 0 ? -1.0f : 1.0f;
 		size_t inView = 0;
 		bool cut = false;
@@ -235,7 +244,8 @@ struct Line
 			const float step = (std::max)(em, pitch * 0.8f);
 			const Point d = (at(s+step) - at(s-step)) * dir;
 			const float len = d.length();
-			if(len < step * (style.held ? 0.65f : 0.75f) || (vertical ? d.y : d.x) < (style.held ? -0.12f : -0.05f) * len)
+			if(len <= 0 || (!style.fading && (len < step * (style.held ? 0.65f : 0.75f) ||
+			                                  (vertical ? d.y : d.x) < (style.held ? -0.12f : -0.05f) * len)))
 				return false;  // hairpin or a reversed letter
 			// Keep the blue channel of a river legible beside the lettering. Steep
 			// Chinese runs read top to bottom with upright glyphs.
@@ -248,6 +258,11 @@ struct Line
 			}
 			inView += p.x > -em && p.y > -em && p.x-em < v.width && p.y-em < v.height;
 			const float angle = vertical ? 0 : std::atan2(d.y, d.x);
+			if(style.fading)
+			{
+				letters.push_back({name[i], p.x, p.y, angle, em, opacity, look.earth});
+				continue;
+			}
 			if(!letters.empty() && std::abs(letters.back().angle - angle) > (english ? 0.62f : 1.1f) * (style.held ? 1.2f : 1))
 				return false;
 			for(const Glyph& g : letters)
@@ -355,7 +370,7 @@ bool FindSpot(const View& v, const Place& place, const std::vector<Line>& lines,
 			const bool large = tier % 2 == 0;
 			if(Tier(c.off, large) != tier || (!large && c.line->growth == 0))
 				continue;
-			Setting style = {large ? c.line->growth : 0, false, false};
+			Setting style = {large ? c.line->growth : 0, false, false, false};
 			if(!c.line->tryName(v, place, c.point, style, others, letters))
 				continue;
 			spot.path = c.line->path;
@@ -386,9 +401,10 @@ void Layout::place(const View& v, double now, std::vector<Glyph>& out)
 
 	const float period = float(g.samplesX-1) * g.sx;
 	std::vector<std::vector<Line>> lines(m_places.size());
-	std::vector<Glyph> letters;
+	std::vector<Glyph> letters, fading;
 	// Names on screen keep their place on the path, so they move with the land while the camera moves.
-	// They go first: a name that comes into view must not push one away.
+	// They go first: a name that comes into view must not push one away. One that no longer fits, as in a smaller view,
+	// fades out where it is before it gets a new place: it never jumps.
 	for(size_t i = 0; i < m_places.size(); ++i)
 	{
 		if(Known(v, m_places[i]))
@@ -404,9 +420,14 @@ void Layout::place(const View& v, double now, std::vector<Glyph>& out)
 			if(label.path != line.path || label.anchor <= line.start || label.anchor - line.start + 1 >= line.points.size())
 				continue;
 			const size_t point = label.anchor - line.start;
-			Setting style = {label.growth, true, label.vertical};
+			Setting style = {label.growth, true, label.vertical, false};
 			if(!line.tryName(v, m_places[i], point, style, out, letters, &label.clipped))
-				continue;
+			{
+				style = {label.growth, true, label.vertical, true};
+				if(!line.tryName(v, m_places[i], point, style, out, letters))
+					continue;
+				label.leaving = true;
+			}
 			label.alpha = (std::min)(1.0f, label.alpha + (label.leaving ? -fade : fade));
 			if(label.alpha <= 0)
 				break;   // faded out: a new place below
@@ -424,11 +445,13 @@ void Layout::place(const View& v, double now, std::vector<Glyph>& out)
 			label.index = out.size();
 			for(Glyph& letter : letters)
 				letter.opacity *= label.alpha;
-			out.insert(out.end(), letters.begin(), letters.end());
+			std::vector<Glyph>& to = style.fading ? fading : out;   // the other names on screen need not avoid it
+			to.insert(to.end(), letters.begin(), letters.end());
 			break;
 		}
 	}
 
+	out.insert(out.end(), fading.begin(), fading.end());   // but new ones must
 	std::vector<Glyph> others;
 	for(size_t i = 0; i < m_places.size(); ++i)
 	{

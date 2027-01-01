@@ -276,6 +276,38 @@ void Centre()
 	assert(!s.letters.empty() && s.letters[0].x > 691 && Middle(s.letters) < 1000);   // the river begins at 691
 }
 
+void Zoom()
+{
+	// The view grows until the name no longer fits its river: it fades out on its piece of land and never jumps there.
+	Scene s;
+	Straight(s, 3, 9);
+	auto n = std::make_shared<SrvFeed::MapNaming>();
+	n->general = {{L"\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341", L"Long"}};
+	s.naming = n;
+	s.draw();
+	assert(s.letters.size() == 10);
+	auto last = s.letters;
+	bool gone = false;
+	for(int i = 0; i < 120; ++i)
+	{
+		s.vp[0] *= 0.99f;
+		s.vp[5] *= 0.99f;
+		s.draw();
+		if(s.letters.empty())
+		{
+			assert(last[0].opacity < 0.1f);
+			gone = true;
+			break;
+		}
+		assert(s.letters.size() == last.size());
+		const float middle = 768 + (Middle(last) - 768) * 0.99f;
+		assert(std::abs(Middle(s.letters) - middle) < 1.5f);
+		assert(last[0].opacity - s.letters[0].opacity < 0.1f);
+		last = s.letters;
+	}
+	assert(gone);
+}
+
 void Apart()
 {
 	// Two rivers side by side: names keep their distance while the camera moves and after they settle.
@@ -456,6 +488,7 @@ int main(int argc, char**)
 	Seam();
 	Length();
 	Centre();
+	Zoom();
 	Apart();
 	Range();
 	Together();
