@@ -41,3 +41,4 @@ Extras	EnableGameplayChanges	0
 Extras	RoadConnectionLook	0
 Extras	RailConnectionLook	0
 Extras	RiverNames	0
+Extras	MountainNames	0

@@ -377,6 +377,23 @@ struct Target
 		ctx->Unmap(staging, 0);
 		return ok && solid > 20 && clear > w * h / 2;
 	}
+	// The sum of red minus blue: brown letters are above 0, blue ones below.
+	int warmth()
+	{
+		ctx->CopyResource(staging, colour);
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		int sum = 0;
+		if(FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+			return 0;
+		for(uint32_t y = 0; y < h; ++y)
+			for(uint32_t x = 0; x < w; ++x)
+			{
+				const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * 4;
+				sum += p[0] - p[2];
+			}
+		ctx->Unmap(staging, 0);
+		return sum;
+	}
 	// pixels that are not the clear colour; alphaOk: every pixel's alpha is still 255
 	uint32_t lit(bool* alphaOk)
 	{
@@ -601,6 +618,8 @@ static void TestModule()
 		{"[Extras]\nRiverNames = 1\n", true, false},
 		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 1\n", true, true},
 		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", false, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", false, false},
 		{"[Extras]\nEnableVisualAdditions = 1\n", true, false},                         // its own flag at 0
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", true, true},  // both on
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", false, false},   // the fog off: off (E6)
@@ -672,7 +691,7 @@ static void TestModule()
 	f.viewProj[12] = 0;
 	m->drawLabels(t.ctx, f);
 	bool alphaOk = false;
-	CHECK(t.lit(&alphaOk) > 20 && alphaOk && log.has("RiverNames: first draw:"));
+	CHECK(t.lit(&alphaOk) > 20 && alphaOk && log.has("map names: first draw:"));
 	t.clear(1.0f);
 	s.assign(24, PlotState::Unexplored);
 	f.fowStates = s.data();
@@ -696,6 +715,25 @@ static void TestModule()
 	t.ctx->ClearRenderTargetView(t.rtv, transparent);
 	m->drawLabels(t.ctx, f);
 	CHECK(!t.layered());   // the scene's blend keeps the target's alpha: unusable in a layer
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.warmth() < 0);
+	// A mountain range instead of the river, in brown.
+	Sp64Opt::Options ranges;
+	P("[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", ranges);
+	m->configure(ranges, true);
+	CHECK(m->labelsOn());
+	for(auto& r : records) r.plotType = 2;
+	for(int x = 1; x < 5; ++x)
+	{
+		records[12+x].plotType = 0;
+		records[12+x].known |= 1;
+	}
+	f.plotKey++;
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20 && t.warmth() > 0);
+	m->configure(names, true);
 	t.clear(1.0f);
 	for(auto& r : records) r.riverEdges = 0;
 	f.plotKey++;

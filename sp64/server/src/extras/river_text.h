@@ -1,4 +1,4 @@
-// Screen-space type along a projected river. No Windows headers in the layout code.
+// Screen-space type along a projected river, mountain range or water. No Windows headers in the layout code.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <memory>
@@ -17,6 +17,7 @@ struct Glyph
 	float angle;     // clockwise radians
 	float size;      // pixels per em
 	float opacity;
+	bool earth = false;   // brown for the land, blue for water
 };
 
 class TextRenderer

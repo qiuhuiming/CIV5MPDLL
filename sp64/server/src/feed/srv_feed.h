@@ -427,7 +427,7 @@ struct Batch
 	uint32_t snapshotGen = 0;           // generation of the plot table (+1 per snapshot); a change means "re-read all"
 	uint32_t width = 0, height = 0;     // plot grid of the current table (0 before the first snapshot)
 	uint64_t dropped = 0;               // events dropped since the start (queue cap)
-	std::shared_ptr<const MapNaming> riverNames;   // set when new since the previous Drain
+	std::shared_ptr<const MapNaming> riverNames, mountainNames;   // set when new since the previous Drain
 };
 
 // ---- writers (DLL threads) ----
@@ -436,7 +436,8 @@ void BeginSnapshot(uint32_t width, uint32_t height);      // a new table; plots 
 void SetPlot(uint32_t index, const PlotRecord& r);        // inside a snapshot, or a patch after one (marks it changed)
 void EndSnapshot();                                       // publishes the table (snapshotGen + 1, a kSnapshot event)
 
-void SetRiverNames(std::shared_ptr<const MapNaming> r);   // the next Drain hands it over
+// The names of each kind of places; the next Drain hands them over.
+void SetMapNames(std::shared_ptr<const MapNaming> rivers, std::shared_ptr<const MapNaming> mountains);
 
 // ---- reader (the render thread) ----
 // Moves the events and changed plots accumulated since the last call into `out` (cleared first). False when nothing

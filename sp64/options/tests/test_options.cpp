@@ -831,7 +831,7 @@ void TestAiDrainUnordered()
 {
 	Options o;
 	CHECK(o.AiDrainUnordered() == 0 && o.fromFile[kAiDrainUnordered] == 0);
-	CHECK(kAiDrainUnordered == 10 && kCount == 47);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
+	CHECK(kAiDrainUnordered == 10 && kCount == 48);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
 	                                                  // 15 HiddenEmbarks (0573), 16-27 [Extras] (4931; 16 before it; 22 4938,
 	                                                  // 23-27 epic 0455), 28 ServerCombat (4783)
 	CHECK(Definition(kAiDrainUnordered).defaultValue == 0 && Definition(kAiDrainUnordered).minValue == 0 &&
@@ -944,7 +944,7 @@ void TestModelOption(Id id, const char* key, Id other)
 void TestModelOptions()
 {
 	CHECK(kServerCities == 12 && kServerLandmarks == 13 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 &&
-	      kCount == 47);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
+	      kCount == 48);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
 	TestModelOption(kServerCities, "ServerCities", kServerLandmarks);
 	TestModelOption(kServerLandmarks, "ServerLandmarks", kServerCities);
 	Options o;
@@ -974,7 +974,7 @@ void TestGameEventsOneCrossing()
 {
 	Options o;
 	CHECK(o.GameEventsOneCrossing() == 0 && o.fromFile[kGameEventsOneCrossing] == 0);
-	CHECK(kGameEventsOneCrossing == 11 && kCount == 47);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
+	CHECK(kGameEventsOneCrossing == 11 && kCount == 48);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
 	CHECK(Definition(kGameEventsOneCrossing).defaultValue == 0 && Definition(kGameEventsOneCrossing).minValue == 0 &&
 	      Definition(kGameEventsOneCrossing).maxValue == 1);
 	CHECK(strcmp(Definition(kGameEventsOneCrossing).section, "Performance") == 0);
@@ -1014,7 +1014,7 @@ void TestHiddenEmbarks()
 {
 	Options o;
 	CHECK(o.HiddenEmbarks() == 0 && o.fromFile[kHiddenEmbarks] == 0);
-	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 47);   // 16 until 4931,
+	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 48);   // 16 until 4931,
 	                                                                                                    // 22 until 4938, 23 until 0455, 28 until 4783
 	CHECK(Definition(kHiddenEmbarks).defaultValue == 0 && Definition(kHiddenEmbarks).minValue == 0 &&
 	      Definition(kHiddenEmbarks).maxValue == 1);
@@ -1068,7 +1068,7 @@ void TestServerCombat()
 {
 	Options o;
 	CHECK(o.ServerCombat() == 1 && o.fromFile[kServerCombat] == 0);
-	CHECK(kServerCombat == 28 && kCount == 47);
+	CHECK(kServerCombat == 28 && kCount == 48);
 	CHECK(Definition(kServerCombat).defaultValue == 1 && Definition(kServerCombat).minValue == 0 &&
 	      Definition(kServerCombat).maxValue == 1);
 	CHECK(strcmp(Definition(kServerCombat).section, "Renderer") == 0 && Definition(kServerCombat).category == kCatNone &&
@@ -1124,7 +1124,7 @@ void TestModelStore()
 {
 	Options o;
 	CHECK(o.ModelStore() == 1 && o.fromFile[kModelStore] == 0);
-	CHECK(kModelStore == 40 && kHideTreadEffect == 39 && kCount == 47);
+	CHECK(kModelStore == 40 && kHideTreadEffect == 39 && kCount == 48);
 	CHECK(Definition(kModelStore).defaultValue == 1 && Definition(kModelStore).minValue == 0 &&
 	      Definition(kModelStore).maxValue == 1);
 	CHECK(strcmp(Definition(kModelStore).section, "Renderer") == 0 && Definition(kModelStore).category == kCatNone &&
@@ -1175,7 +1175,7 @@ void TestGuardsWhenOff()
 {
 	Options o;
 	CHECK(o.GuardsWhenOff() == 1 && o.fromFile[kGuardsWhenOff] == 0);
-	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 47);
+	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 48);
 	const Def& d = Definition(kGuardsWhenOff);
 	CHECK(strcmp(d.key, "GuardsWhenOff") == 0 && strcmp(d.section, "Proxy") == 0 && d.defaultValue == 1 &&
 	      d.minValue == 0 && d.maxValue == 1 && d.category == kCatNone && d.needsKey == NULL);
@@ -1228,7 +1228,7 @@ void TestGuardsWhenOff()
 void TestD255Options()
 {
 	Options o;
-	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 47);
+	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 48);
 	CHECK(o.KeyboardHookThread() == 1 && o.LeaderScenes() == 0 && o.RenderFrameJobs() == -1);
 	CHECK(o.fromFile[kKeyboardHookThread] == 0 && o.fromFile[kLeaderScenes] == 0 && o.fromFile[kRenderFrameJobs] == 0);
 	struct Row
@@ -1314,7 +1314,7 @@ void TestD255Options()
 void TestKeepRuns()
 {
 	Options o;
-	CHECK(kKeepRuns == 38 && kCount == 47 && o.KeepRuns() == 3 && o.fromFile[kKeepRuns] == 0);
+	CHECK(kKeepRuns == 38 && kCount == 48 && o.KeepRuns() == 3 && o.fromFile[kKeepRuns] == 0);
 	const Def& d = Definition(kKeepRuns);
 	CHECK(strcmp(d.section, "Logs") == 0 && strcmp(d.key, "KeepRuns") == 0 && d.defaultValue == 3 && d.minValue == 1 &&
 	      d.maxValue == 100 && d.category == kCatNone && d.needsKey == NULL && d.title && strlen(d.title) <= 45 &&
@@ -1375,7 +1375,7 @@ void TestKeepRuns()
 void TestHideTreadEffect()
 {
 	Options o;
-	CHECK(kHideTreadEffect == 39 && kKeepRuns == 38 && kCount == 47);   // 40 until 0789's ModelStore
+	CHECK(kHideTreadEffect == 39 && kKeepRuns == 38 && kCount == 48);   // 40 until 0789's ModelStore
 	CHECK(o.HideTreadEffect() == 1 && o.fromFile[kHideTreadEffect] == 0);
 	const Def& d = Definition(kHideTreadEffect);
 	CHECK(strcmp(d.section, "Renderer") == 0 && strcmp(d.key, "HideTreadEffect") == 0 && d.defaultValue == 1 &&
@@ -1569,7 +1569,7 @@ void TestExtrasTable()
 	      kServerCombat == 28 && kGuardsWhenOff == 29 && kRoadJunction == 30 && kRoadJitter == 31 &&
 	      kPerimeterGarrisons == 32 && kFixMinimapUnexplored == 33 && kFixSmoothWheel == 37 && kDeferAIDiplomacy == 41 &&
 	      kQuickCombatAnimations == 42 && kEnableGameplayChanges == 43 &&
-	      kCount == 47);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
+	      kCount == 48);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
 	                       // 30-31: MC #10673 (4940); 18 renamed FixRoadLayout -> RoadLayout (4940, MC #8258);
 	                       // 32: MC #11877 (4983, D243); 33: ticket 0727; 34-36: ticket 0745 (outside [Extras]);
 	                       // 37: ticket 0755; 38: ticket 0747 (outside [Extras]); 41: reserved for 0787 (MC-B #18619);
@@ -1892,13 +1892,14 @@ void TestExtra()
 		{
 			extraIds[extras++] = i;
 		}
-	CHECK(extras == 17 && extraIds[0] == kFixUnknownWonderBase && extraIds[1] == kRoadLayout &&
+	CHECK(extras == 18 && extraIds[0] == kFixUnknownWonderBase && extraIds[1] == kRoadLayout &&
 	      extraIds[2] == kVisibleAreaOutline && extraIds[3] == kFixUnitPlacement && extraIds[4] == kGarrisonVisible &&
 	      extraIds[5] == kShipsMoored && extraIds[6] == kFixAirBases && extraIds[7] == kAirInterceptPatrol &&
 	      extraIds[8] == kRoadJunction && extraIds[9] == kRoadJitter && extraIds[10] == kPerimeterGarrisons &&
 	      extraIds[11] == kFixMinimapUnexplored && extraIds[12] == kFixSmoothWheel &&
 	      extraIds[13] == kQuickCombatAnimations && extraIds[14] == kRoadConnectionLook &&
-	      extraIds[15] == kRailConnectionLook && extraIds[16] == kRiverNames);
+	      extraIds[15] == kRailConnectionLook && extraIds[16] == kRiverNames &&
+	      extraIds[17] == kMountainNames);
 	// no row has a category per value since one-off 9081 (RoadLayout, the only one of ticket 4940, is a plain visual
 	// addition, the owner 2026-11-23); the rule stays (ExtrasRuleViolations, the RoadShape rows above)
 	for (int i = 0; i < kCount; ++i)
@@ -2152,6 +2153,11 @@ void TestExtra()
 		CHECK(P("[Extras]\nEnableVisualAdditions = 1\nRiverNames = 1\n", c, cs) == 0 && c.Extra(kRiverNames).value == 1);
 		CHECK(P("[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", c, cs) == 0 && c.Extra(kRiverNames).value == 2);
 		CHECK(P("[Extras]\nEnableVisualAdditions = 1\nRiverNames = 3\n", c, cs) == 1 && c.Extra(kRiverNames).value == 0);
+		const Def& m = Definition(kMountainNames);
+		CHECK(kMountainNames == 47 && FindKey("mountainnames", 13) == kMountainNames && m.category == kCatVisual &&
+		      m.defaultValue == 0 && m.minValue == 0 && m.maxValue == 2 && m.needsKey == NULL);
+		CHECK(P("[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", c, cs) == 0 && c.Extra(kMountainNames).value == 2 &&
+		      c.Extra(kRiverNames).value == 0);
 	}
 	// VisibleAreaOutline (ticket 4938): a visual addition with no needed extra, default 0 (E4), range 0-1
 	const Def& vo = Definition(kVisibleAreaOutline);
@@ -2271,7 +2277,7 @@ void TestDescribeExtra()
 	DescribeExtra(def, kRoadLayout, buf, sizeof(buf));
 	CHECK(strcmp(buf, "RoadLayout: off: EnableVisualAdditions = 0 (default) switches off every visual addition") == 0);
 	DescribeExtra(def, kCount, buf, sizeof(buf));
-	CHECK(strcmp(buf, "option 47: not an extra") == 0);   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
+	CHECK(strcmp(buf, "option 48: not an extra") == 0);   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
 	                                                      // 30 until 4940's RoadJunction and RoadJitter, 32 until 4983's
 	                                                      // PerimeterGarrisons, 33 until 0727's FixMinimapUnexplored, 34
 	                                                      // until 0745's rows, 37 until 0755's FixSmoothWheel, 38 until
@@ -2638,7 +2644,7 @@ void TestFixSmoothWheel()
 void TestQuickCombatAnimations()
 {
 	Options o;
-	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 47);
+	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 48);
 	CHECK(o.QuickCombatAnimations() == 0 && o.Get(kQuickCombatAnimations) == 0 && o.fromFile[kQuickCombatAnimations] == 0);
 	const Def& d = Definition(kQuickCombatAnimations);
 	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "QuickCombatAnimations") == 0 && d.type == kTypeInt &&
@@ -2786,7 +2792,7 @@ void TestQuickCombatAnimations()
 void TestDeferAIDiplomacy()
 {
 	Options o;
-	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 47);
+	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 48);
 	CHECK(o.DeferAIDiplomacy() == 0 && o.EnableGameplayChanges() == 0 && o.fromFile[kDeferAIDiplomacy] == 0 &&
 	      o.fromFile[kEnableGameplayChanges] == 0);
 	const Def& d = Definition(kDeferAIDiplomacy);

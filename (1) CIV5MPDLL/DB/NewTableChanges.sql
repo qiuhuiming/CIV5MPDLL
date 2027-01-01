@@ -541,13 +541,14 @@ INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_DISTANCE_OUTSIDE', 30);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_NEW_CITY_TURNS', 15);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WORK_RATE_PERCENT', 100);	-- after all bonuses
 
--- Names of places on the map, only for the display in the 64-bit renderer ([Extras] RiverNames of SP64Options.ini).
--- A kind of places. The renderer knows RIVER.
+-- Names of places on the map, only for the display in the 64-bit renderer ([Extras] RiverNames and MountainNames of SP64Options.ini).
+-- A kind of places. The renderer knows RIVER and MOUNTAIN_RANGE, three or more connected mountains.
 create table if not exists MapNameKinds (
 	Kind text primary key not null,
 	MaxDistance integer not null									-- tiles from a starting place to the places that it names
 );
 INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('RIVER', 12);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('MOUNTAIN_RANGE', 12);
 -- A place belongs to the major civilization whose starting place is nearest. Its most important place, such as the longest river, gets its first
 -- name in this table, the next one the second. No name appears twice on a map: one that several civilizations have goes to the most important place.
 create table if not exists MapNames (

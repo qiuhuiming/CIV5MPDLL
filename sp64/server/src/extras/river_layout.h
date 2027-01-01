@@ -1,8 +1,8 @@
-// River names in the world view. The plot-table cache is independent of camera and fog.
+// Names of rivers and mountain ranges in the world view. The plot-table cache is independent of camera and fog.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <memory>
-#include "river_paths.h"
+#include "map_places.h"
 #include "river_text.h"
 #include "c5r/fow/fow.h"
 #include "c5r/heightfield/heightfield.h"
@@ -19,21 +19,34 @@ struct View
 	unsigned width, height; // pixels
 };
 
+// The names of one kind: the option's value (0 none, 1 Chinese, 2 English) and what the feed knows of them, null = none.
+struct Names
+{
+	int option = 0;
+	std::shared_ptr<const SrvFeed::MapNaming> naming;
+	bool operator==(const Names& o) const { return option == o.option && naming == o.naming; }
+};
+
+struct AllNames
+{
+	Names rivers, ranges;
+	bool operator==(const AllNames& o) const { return rivers == o.rivers && ranges == o.ranges; }
+};
+
 class Layout
 {
 public:
-	// key changes on every reread of the fog scene's plot table, not just on a reload. naming: the feed's, null = none.
-	void update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX,
-	            const std::shared_ptr<const SrvFeed::MapNaming>& naming, bool english);
-	// Once per frame, 'now' in seconds from any steady clock. A name belongs to a place on its river and moves with
+	// key changes on every reread of the fog scene's plot table, not just on a reload.
+	void update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX, const AllNames& names);
+	// Once per frame, 'now' in seconds from any steady clock. A name belongs to a spot on its path and moves with
 	// the land. When the camera rests and a clearly more central place is free, it fades out and in again there.
 	void place(const View& view, double now, std::vector<Glyph>& out);
-	size_t count() const { return m_rivers.size(); }
+	size_t count() const { return m_places.size(); }
 
 private:
 	struct Label
 	{
-		size_t anchor = 0;                          // river corner under the middle of the name
+		size_t path = 0, anchor = 0;                // path of the place and its corner under the middle of the name
 		float growth = 0;                           // 0 plain .. 1 largest, fixed while the name stays in its place
 		bool shown = false, leaving = false;        // leaving: fading out, to move
 		bool vertical = false, clipped = false, large = false;
@@ -45,11 +58,11 @@ private:
 
 	uint32_t m_key = 0;
 	unsigned m_w = 0, m_h = 0;
-	bool m_wrap = false, m_english = false;
-	std::vector<uint8_t> m_bits;
-	std::shared_ptr<const SrvFeed::MapNaming> m_naming;
-	std::vector<River> m_rivers;
-	std::vector<Label> m_labels;   // one per river
+	bool m_wrap = false;
+	AllNames m_names;
+	std::vector<uint8_t> m_bits, m_mountain;
+	std::vector<Place> m_places;   // the first ones choose their spots first
+	std::vector<Label> m_labels;   // one per place
 	double m_time = -1;            // of the last place(), -1 before the first on this map
 };
 

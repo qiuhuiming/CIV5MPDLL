@@ -25,6 +25,7 @@ struct Scene
 	float vp[16] = {};
 	Layout layout;
 	std::shared_ptr<const SrvFeed::MapNaming> naming;
+	AllNames names;   // ranges only when a test asks for them
 	std::vector<Glyph> letters;
 	double now = 0;
 
@@ -53,7 +54,7 @@ struct Scene
 	void draw(unsigned key = 1, bool english = false, double seconds = 1.0/60)
 	{
 		now += seconds;
-		layout.update(plots, key, W, H, grid.wrapX, naming, english);
+		layout.update(plots, key, W, H, grid.wrapX, names.ranges.option ? names : AllNames{{english ? 2 : 1, naming}, {}});
 		layout.place({grid, fog, vp, 1536, 864}, now, letters);
 	}
 
@@ -291,6 +292,94 @@ void Apart()
 	}
 	assert(s.layout.count() == 2 && s.letters.size() >= 4);
 }
+
+// Ranges on a map without rivers, all with one long name, seen with 'zoom' (1: 96 pixels for a plot).
+struct Mountains : Scene
+{
+	Mountains(std::vector<std::pair<int, int>> plotsXY, float zoom = 1, const wchar_t* name = L"\u559c\u9a6c\u62c9\u96c5\u5c71\u8109", bool wrap = false) : Scene(wrap)
+	{
+		for(auto& p : plots) { p.known |= 1; p.plotType = 3; }
+		for(auto& p : plotsXY) plots[p.second*W + p.first].plotType = 0;
+		auto n = std::make_shared<SrvFeed::MapNaming>();
+		n->general = {{name, L"Himalayas"}};
+		names.ranges = {1, n};
+		vp[0] *= zoom;
+		vp[5] *= zoom;
+	}
+
+	// The centre of a plot on the screen.
+	float x(int px, int py) const { return 768 * (1 + vp[0] * ((px + 0.5f*(py & 1)) * 64 + grid.hexToWorld[12] - grid.ox)+ vp[12]); }
+	float y(int py) const { return 432 * (1 - vp[5] * ((py * 64 + 128) * grid.sy - grid.oy) - vp[13]); }
+	float middleY() const { float sum = 0; for(auto& g : letters) sum += g.y / letters.size(); return sum; }
+};
+
+void Range()
+{
+	// The smallest ranges hold a whole name, in brown, over the mountains.
+	const std::vector<std::vector<std::pair<int, int>>> shapes = {
+		{{6, 5}, {7, 5}, {8, 5}}, {{6, 5}, {7, 5}, {6, 6}}, {{6, 4}, {6, 5}, {7, 6}}, {{7, 4}, {6, 5}, {7, 6}}, {{6, 5}, {7, 5}, {7, 4}}};
+	for(auto& shape : shapes)
+	{
+		Mountains s(shape, 1.4f);
+		s.draw();
+		assert(s.layout.count() == 1 && s.letters.size() == 6);
+		float cx = 0, cy = 0;
+		for(auto& p : shape) { cx += s.x(p.first, p.second) / 3; cy += s.y(p.second) / 3; }
+		const float plot = 96 * 1.4f;
+		assert(std::abs(Middle(s.letters) - cx) < 0.6f*plot && std::abs(s.middleY() - cy) < 0.6f*plot);
+		for(auto& g : s.letters) assert(g.earth && std::hypot(g.x - cx, g.y - cy) < 1.8f*plot);
+	}
+	// Two mountains are no range. Nor does a range show before three of its mountains are explored.
+	Mountains two({{6, 5}, {7, 5}}, 1.4f);
+	two.draw();
+	assert(two.layout.count() == 0 && two.letters.empty());
+	Mountains s({{4, 5}, {5, 5}, {6, 5}, {7, 5}, {8, 5}, {9, 5}}, 1.4f);
+	for(int y = 0; y < H; ++y)
+		for(int x = 6; x < W; ++x) s.fog[y*W+x] = PlotState::Unexplored;
+	s.draw();
+	assert(s.letters.empty());
+	for(int y = 0; y < H; ++y) s.fog[y*W+6] = s.fog[y*W+7] = PlotState::Seen;
+	s.draw(2);
+	assert(s.letters.size() == 6);
+	for(auto& g : s.letters) assert(g.x < s.x(7, 5) + 0.5f*96*1.4f);   // not over the fog
+	// A longer range has larger letters, further apart.
+	const float size = s.letters[0].size, gap = s.letters[1].x - s.letters[0].x;
+	std::vector<std::pair<int, int>> row;
+	for(int x = 1; x < 15; ++x) row.push_back({x, 5});
+	Mountains big(row, 1.4f);
+	big.draw();
+	assert(big.letters.size() == 6 && big.letters[0].size > 1.2f*size && big.letters[1].x - big.letters[0].x > 1.5f*gap);
+	// Across the seam of the map, in the copy that the camera sees.
+	for(float shift : {-1.4f, 1.4f})
+	{
+		Mountains seam({{15, 6}, {0, 6}, {1, 6}}, 1.4f, L"\u79e6\u5cad", true);
+		seam.vp[12] = shift;
+		seam.draw();
+		assert(seam.layout.count() == 1 && seam.letters.size() == 2);
+	}
+}
+
+void Together()
+{
+	// A river at the foot of a range: both names, in their colours, apart from each other.
+	std::vector<std::pair<int, int>> row;
+	for(int x = 2; x < 13; ++x) row.push_back({x, 5});
+	Mountains s(row);
+	Straight(s, 0, W);
+	s.names.rivers.option = 1;
+	s.draw();
+	size_t earth = 0;
+	for(size_t a = 0; a < s.letters.size(); ++a)
+	{
+		earth += s.letters[a].earth;
+		for(size_t b = 0; b < a; ++b)
+			assert(std::hypot(s.letters[a].x-s.letters[b].x, s.letters[a].y-s.letters[b].y) > 0.9f*s.letters[a].size);
+	}
+	assert(s.layout.count() == 2 && earth == 6 && s.letters.size() == 9);   // 1号河
+	s.names.rivers.option = 0;
+	s.draw();
+	assert(s.layout.count() == 1 && s.letters.size() == 6);
+}
 } // namespace
 
 int main(int argc, char**)
@@ -322,4 +411,6 @@ int main(int argc, char**)
 	Length();
 	Centre();
 	Apart();
+	Range();
+	Together();
 }

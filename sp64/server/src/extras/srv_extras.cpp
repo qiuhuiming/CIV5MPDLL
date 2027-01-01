@@ -31,15 +31,16 @@ public:
 		// the ids read here are the list of srvextras::SceneExtrasWanted (srv_render_scene.cpp): keep the two in step
 		const Sp64Opt::ExtraState s = Sp64Opt::Extra(o, Sp64Opt::kVisibleAreaOutline);
 		m_outline.configure(s.on, nullptr, fogConfigured);
-		m_names = Sp64Opt::Extra(o, Sp64Opt::kRiverNames).value;
-		if(m_names && !fogConfigured)
+		m_names.rivers.option = Sp64Opt::Extra(o, Sp64Opt::kRiverNames).value;
+		m_names.ranges.option = Sp64Opt::Extra(o, Sp64Opt::kMountainNames).value;
+		if(labelsOn() && !fogConfigured)
 		{
-			Forward(this, "extras: RiverNames: off, requires the fog of war plot table (render_fow=1)");
-			m_names = 0;
+			Forward(this, "extras: map names: off, they require the fog of war plot table (render_fow=1)");
+			labelsOff();
 		}
 	}
 
-	bool labelsOn() const override { return m_names != 0; }
+	bool labelsOn() const override { return m_names.rivers.option || m_names.ranges.option; }
 	bool anyOn() const override { return m_outline.on() || labelsOn(); }
 
 	c5r::Status initDevice(ID3D11Device* dev) override { return m_outline.initDevice(dev); }
@@ -57,7 +58,9 @@ public:
 		m_batches++;
 		m_events += (int64_t)b.events.size();
 		if(b.riverNames)
-			m_naming = b.riverNames;
+			m_names.rivers.naming = b.riverNames;
+		if(b.mountainNames)
+			m_names.ranges.naming = b.mountainNames;
 	}
 
 	void draw(ID3D11DeviceContext* ctx, const ExtrasFrame& f) override
@@ -83,7 +86,7 @@ public:
 	{
 		if(!labelsOn() || !f.grid || !f.plots || !f.fowStates)
 			return;
-		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_naming, m_names == 2);
+		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_names);
 		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, now, m_glyphs);
 		if(m_glyphs.empty())
@@ -91,14 +94,14 @@ public:
 		const auto status = m_text.draw(ctx, f.rtv, f.width, f.height, m_glyphs, f.layer);
 		if(!status.ok())
 		{
-			Forward(this, ("extras: RiverNames: off for this session: " + status.str()).c_str());
-			m_names = 0;
+			Forward(this, ("extras: map names: off for this session: " + status.str()).c_str());
+			labelsOff();
 			m_text.reset();
 		}
 		else if(!m_drewNames)
 		{
 			char line[160];
-			snprintf(line, sizeof(line), "extras: RiverNames: first draw: %zu glyphs, %zu named rivers on map",
+			snprintf(line, sizeof(line), "extras: map names: first draw: %zu glyphs, %zu named places on map",
 			         m_glyphs.size(), m_layout.count());
 			Forward(this, line);
 			m_drewNames = true;
@@ -110,6 +113,7 @@ public:
 	VisibleOutline& outline() { return m_outline; }
 
 private:
+	void labelsOff() { m_names.rivers.option = m_names.ranges.option = 0; }
 	static void Forward(void* ctx, const char* line)
 	{
 		Extras* self = static_cast<Extras*>(ctx);
@@ -119,10 +123,9 @@ private:
 	ExtrasLogFn m_log = nullptr;
 	void* m_logCtx = nullptr;
 	VisibleOutline m_outline;
-	int m_names = 0;
+	rivers::AllNames m_names;
 	bool m_drewNames = false;
 	rivers::Layout m_layout;
-	std::shared_ptr<const SrvFeed::MapNaming> m_naming;
 	rivers::TextRenderer m_text;
 	std::vector<rivers::Glyph> m_glyphs;
 	int64_t m_batches = 0, m_events = 0;

@@ -124,14 +124,14 @@ struct Raster
 
 struct Vertex
 {
-	float x, y, u, v, opacity;
+	float x, y, u, v, opacity, earth;
 };
 
 const char kShader[] = R"(
 Texture2D atlas : register(t0);
 SamplerState samp : register(s0);
-struct V { float4 pos : SV_Position; float3 uvAlpha : TEXCOORD; };
-V vs_main(float2 pos : POSITION, float3 uvAlpha : TEXCOORD)
+struct V { float4 pos : SV_Position; float4 uvAlpha : TEXCOORD; };
+V vs_main(float2 pos : POSITION, float4 uvAlpha : TEXCOORD)
 {
 	V o;
 	o.pos = float4(pos, 0, 1);
@@ -142,7 +142,8 @@ float4 ps_main(V i) : SV_Target
 {
 	float2 mask = atlas.Sample(samp, i.uvAlpha.xy).rg;
 	float ink = mask.r, halo = mask.g * 0.84 * (1 - ink);
-	float3 rgb = (float3(21, 64, 91) * ink + float3(229, 247, 246) * halo) / 255.0;
+	float3 rgb = (lerp(float3(21, 64, 91), float3(84, 44, 20), i.uvAlpha.w) * ink +
+	              lerp(float3(229, 247, 246), float3(252, 243, 222), i.uvAlpha.w) * halo) / 255.0;
 	return float4(rgb, ink + halo) * saturate(i.uvAlpha.z);
 }
 )";
@@ -183,7 +184,7 @@ struct TextRenderer::Impl
 		C5R_TRY(Check(dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps), "CreatePixelShader"));
 		const D3D11_INPUT_ELEMENT_DESC el[] = {
 			{"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-			{"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}
+			{"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}
 		};
 		C5R_TRY(Check(dev->CreateInputLayout(el, 2, v->GetBufferPointer(), v->GetBufferSize(), &layout), "CreateInputLayout"));
 		D3D11_RASTERIZER_DESC r = {};
@@ -287,7 +288,7 @@ struct TextRenderer::Impl
 				const float dx = i ? radius : -radius, dy = j ? radius : -radius;
 				const float x = g.x + c * dx - s * dy, y = g.y + s * dx + c * dy;
 				*v++ = {2 * x / w - 1, 1 - 2 * y / h, (float)((n % kColumns + i) * kCell) / kWidth,
-				        (float)((n / kColumns + j) * kCell) / height, g.opacity};
+				        (float)((n / kColumns + j) * kCell) / height, g.opacity, g.earth ? 1.0f : 0.0f};
 			}
 		}
 		ctx->Unmap(vb.Get(), 0);

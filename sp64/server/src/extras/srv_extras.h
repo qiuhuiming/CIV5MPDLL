@@ -81,7 +81,7 @@ typedef std::unique_ptr<SceneExtras> (*SceneExtrasFactory)();
 void RegisterSceneExtrasFactory(SceneExtrasFactory f);   // srv_render_scene.cpp (always linked with the scene)
 std::unique_ptr<SceneExtras> MakeSceneExtras();          // null without server/src/extras/
 // Whether an extra this module draws is in effect (Sp64Opt::Extra of each id Extras::configure reads; today
-// VisibleAreaOutline and RiverNames). The scene makes the module only then. The unit extras (server/src/extras/units/) and FixRoadLayout
+// VisibleAreaOutline, RiverNames and MountainNames). The scene makes the module only then. The unit extras (server/src/extras/units/) and FixRoadLayout
 // (SceneRoads below) are not counted: their modules decide for themselves. Defined in srv_render_scene.cpp beside the
 // registry, so a program without this folder has it; a new scene extra adds its id there (mc-red, 2026-11-22).
 bool SceneExtrasWanted(const Sp64Opt::Options& o);

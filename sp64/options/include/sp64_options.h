@@ -109,7 +109,7 @@ enum Id
 	// (D255 gaps G2-G4: KeyboardHookThread, LeaderScenes, RenderFrameJobs); 37: FixSmoothWheel (ticket 0755, D255); 38:
 	// KeepRuns (ticket 0747, D255 G5); 39: HideTreadEffect (ticket 0784, D268); 40: ModelStore (ticket 0789, D269); 41:
 	// DeferAIDiplomacy (ticket 0787, D255); 42: QuickCombatAnimations (ticket 0797, D270); 43: EnableGameplayChanges
-	// (ticket 0787, MC #19070/#19072); 44-45: RoadConnectionLook, RailConnectionLook (ticket 0807, MC #19459); 46: RiverNames
+	// (ticket 0787, MC #19070/#19072); 44-45: RoadConnectionLook, RailConnectionLook (ticket 0807, MC #19459); 46: RiverNames; 47: MountainNames
 	kFixUnitPlacement = 23,      // [Extras] FixUnitPlacement (ticket 4982, terrain only by MC #8099): bugfix, 0 = off
 	                             // (default until the maintainer accepts), 1 = figures kept out of mountain and hill rock
 	kGarrisonVisible = 24,       // [Extras] GarrisonVisible (ticket 4983): visual addition, 0 = off (default), 1 = a city's
@@ -198,6 +198,7 @@ enum Id
 	kRoadConnectionLook = 44,    // [Extras] RoadConnectionLook: roads
 	kRailConnectionLook = 45,    // [Extras] RailConnectionLook: railroads (two lanes = a double track)
 	kRiverNames = 46,            // [Extras] RiverNames: 0 = off, 1 = Chinese, 2 = English
+	kMountainNames = 47,         // [Extras] MountainNames: the same for mountain ranges
 	kCount
 };
 

@@ -4084,7 +4084,7 @@ std::unique_ptr<SceneExtras> MakeSceneExtras() { return g_extrasFactory ? g_extr
 // mc-red 2026-11-22: the ids Extras::configure (srv_extras.cpp) reads; a new scene extra is added here too
 bool SceneExtrasWanted(const Sp64Opt::Options& o)
 {
-	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline, Sp64Opt::kRiverNames};
+	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline, Sp64Opt::kRiverNames, Sp64Opt::kMountainNames};
 	for(Sp64Opt::Id id : kIds)
 		if(Sp64Opt::Extra(o, id).on)
 			return true;

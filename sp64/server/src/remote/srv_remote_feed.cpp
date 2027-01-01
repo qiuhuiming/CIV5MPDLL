@@ -490,7 +490,7 @@ namespace
 
 	void PublishMapNames(ICvGame1* pGame)
 	{
-		SrvFeed::SetRiverNames(ReadMapNames(pGame, "RIVER"));
+		SrvFeed::SetMapNames(ReadMapNames(pGame, "RIVER"), ReadMapNames(pGame, "MOUNTAIN_RANGE"));
 	}
 
 	// The snapshot / refresh point. bAtLoad (ticket 0529): called from AfterSetupGraphical under the load screen, which
