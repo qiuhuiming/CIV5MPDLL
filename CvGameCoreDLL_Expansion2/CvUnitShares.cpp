@@ -195,6 +195,11 @@ bool CvUnitShares::IsHeldBack(const CvCity& kCity, UnitTypes eUnit)
 	return false;	// the mod does not want computers to train it
 }
 
+void CvUnitShares::Replace(const CvCity& kCity, std::vector<Candidate>& aCandidates)
+{
+	CvUnitShareRule::Replace(s_aGroups, s_aiUniqueBonus, CountUnits(GET_PLAYER(kCity.getOwner()), &kCity), aCandidates);
+}
+
 UnitTypes CvUnitShares::Choose(const CvCity& kCity, const std::vector<UnitTypes>& aUnits)
 {
 	const CvPlayer& kPlayer = GET_PLAYER(kCity.getOwner());

@@ -177,4 +177,44 @@ namespace CvUnitShareRule
 		}
 		return iFound;
 	}
+
+	// The strategies of the computer can push all units of a group below a score of 0, although the player has too few of them and a city goes on
+	// with other units of the domain. Then such a group takes the place of the best unit if it lacks more: it gets this score and the best unit
+	// gets 0. So a city trains another kind of unit, not more of them. Candidates without a score are those that only the strategies hold back
+	inline void Replace(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, std::vector<Candidate>& aCandidates)
+	{
+		const std::vector<Compared> aCompared = Compare(aGroups, aiUniqueBonus, kCount, aCandidates);
+		std::vector<bool> abScore(aGroups.size(), false);
+		std::vector<int> aiBest(aCompared.size(), -1), aiNew(aCompared.size(), -1);
+		for(size_t i = 0; i < aCandidates.size(); ++i)
+		{
+			const Candidate& c = aCandidates[i];
+			if(c.bAsked || c.iScore <= 0 || aGroups[c.iGroup].iWeight < 0)
+				continue;
+			abScore[c.iGroup] = true;
+			int& iBest = aiBest[aGroups[c.iGroup].iDomain];
+			if(iBest < 0 || c.iScore > aCandidates[iBest].iScore)
+				iBest = (int)i;
+		}
+		for(size_t i = 0; i < aCandidates.size(); ++i)
+		{
+			const Candidate& c = aCandidates[i];
+			const Group& g = aGroups[c.iGroup];
+			if(c.bAsked || g.iWeight < 0 || abScore[c.iGroup] || aiBest[g.iDomain] < 0 || IsFull(aGroups, c.iGroup, kCount))
+				continue;
+			int& iNew = aiNew[g.iDomain];
+			const int iOther = aCandidates[iNew < 0 ? aiBest[g.iDomain] : iNew].iGroup;
+			const long long iMissing = GetMissing(g, kCount.aiGroup[c.iGroup], aCompared[g.iDomain]);
+			const long long iOtherMissing = GetMissing(aGroups[iOther], kCount.aiGroup[iOther], aCompared[g.iDomain]);
+			if(iMissing > 0 && (iMissing > iOtherMissing || (iOther == c.iGroup && IsBetter(c, aCandidates[iNew]))))
+				iNew = (int)i;
+		}
+		for(size_t d = 0; d < aiNew.size(); ++d)
+		{
+			if(aiNew[d] < 0)
+				continue;
+			aCandidates[aiNew[d]].iScore = aCandidates[aiBest[d]].iScore;
+			aCandidates[aiBest[d]].iScore = 0;
+		}
+	}
 }

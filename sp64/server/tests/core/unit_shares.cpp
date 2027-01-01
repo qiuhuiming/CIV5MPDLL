@@ -48,6 +48,23 @@ static int Most(const std::vector<Candidate>& a, std::vector<int> aiGroup, const
 	return FindMostMissing(aTable, aiUniqueBonus, k, a);
 }
 
+// The scores after a kind that the strategies hold back could take the place of the best unit
+static std::vector<int> Replaced(std::vector<Candidate> a, std::vector<int> aiGroup)
+{
+	aiGroup.resize(aTable.size(), 0);
+	Count k;
+	k.aiGroup = aiGroup;
+	k.aiDomain = {0, 0};
+	for(size_t i = 0; i < aTable.size(); ++i)
+		if(aTable[i].iDomain >= 0)
+			k.aiDomain[aTable[i].iDomain] += aiGroup[i];
+	Replace(aTable, {0, 0}, k, a);
+	std::vector<int> r;
+	for(const Candidate& c : a)
+		r.push_back(c.iScore);
+	return r;
+}
+
 int main()
 {
 	typedef std::vector<int> V;
@@ -208,5 +225,20 @@ int main()
 	assert(Most({{FOOT, false, 1}, {BOWS, false, 1}}, {1, 0, 1}) == 0 && Most({{FOOT, false, 1}, {BOWS, false, 1, true}}, {1, 0, 1}, {5, 0}) == 1);
 	assert(Most({{MILITIA, false, 1}, {FOOT, false, 1}}, {50, 0, 0, 0, 30}) == 1 && Most({{MILITIA, false, 1}}, {1, 0, 0, 0, 9}) == -1);
 	assert(Most({{TANKS, false, 1}}, {9}) == -1 && Most({}, {}) == -1);
+
+	// Held back by the strategies: spears are missing and take the place of the best unit, with its score. The others keep theirs
+	assert(Replaced({{FOOT, false, 900}, {BOWS, false, 200}, {SPEARS, false, 0}}, {10, 0, 3}) == V({0, 200, 900}));
+	// Not if they have their share, if the best kind lacks more, or if there is no unit whose place they could take
+	assert(Replaced({{FOOT, false, 900}, {BOWS, false, 200}, {SPEARS, false, 0}}, {10, 9, 3}) == V({900, 200, 0}));
+	assert(Replaced({{FOOT, false, 900}, {BOWS, false, 200}, {SPEARS, false, 0}}, {0, 1, 9}) == V({900, 200, 0}));
+	assert(Replaced({{SPEARS, false, 0}, {BOWS, false, 0}}, {9}) == V({0, 0}));
+	assert(Replaced({{FOOT, true, 900}, {SPEARS, false, 0}}, {9}) == V({900, 0}));
+	// Not if another unit of the same kind has a score, not for a full kind, not in place of another domain or of a unit without a weight
+	assert(Replaced({{FOOT, false, 900}, {SPEARS, false, 0}, {SPEARS, false, 1}}, {9}) == V({900, 0, 1}));
+	assert(Replaced({{SHIPS, false, 900}, {SPEARS, false, 0}}, {0, 0, 0, 0, 0, 0, 9}) == V({900, 0}));
+	assert(Replaced({{TANKS, false, 900}, {SPEARS, false, 0}}, {0, 0, 0, 0, 0, 1}) == V({900, 0}));
+	// Of two kinds the one that lacks more, of two units of it the stronger one, and each domain for itself
+	assert(Replaced({{FOOT, false, 900}, {SPEARS, false, 0}, {BOWS, false, 0, false, 5}, {BOWS, false, 0, false, 9}, {SHIPS, false, 70}, {SUBMARINES, false, 0}},
+		{9, 0, 0, 0, 0, 0, 4}) == V({0, 0, 0, 900, 0, 70}));
 	return 0;
 }

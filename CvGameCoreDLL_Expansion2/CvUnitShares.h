@@ -26,11 +26,15 @@ namespace CvUnitShares
 	// New scores for what a city can train next. Its own order does not count: the choice replaces it
 	void Reweight(const CvCity& kCity, std::vector<CvUnitShareRule::Candidate>& aCandidates);
 
-	// Whether purchases in this domain follow the shares. Only with the new war AI
+	// Whether purchases in this domain follow the shares, and cities keep training a kind that is missing although the strategies want none.
+	// Only with the new war AI
 	bool IsUsed(const CvPlayer& kPlayer, DomainTypes eDomain);
 
 	// Whether the strategies alone keep a city from training this unit: it has flavors, but the sum of its scores is not above 0
 	bool IsHeldBack(const CvCity& kCity, UnitTypes eUnit);
+
+	// Gives the place of the best unit to a kind that is missing and held back, see the rule
+	void Replace(const CvCity& kCity, std::vector<CvUnitShareRule::Candidate>& aCandidates);
 
 	// Which of these units of one domain the player needs most. Without shares for them the one that the city likes most, or NO_UNIT if there is none
 	UnitTypes Choose(const CvCity& kCity, const std::vector<UnitTypes>& aUnits);
