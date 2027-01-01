@@ -356,6 +356,44 @@ struct Target
 		ctx->ClearRenderTargetView(rtv, c);
 		ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, depthValue, 0);
 	}
+	// The fog overlay's case: a transparent target. True when letters are drawn with their coverage in the alpha
+	// (premultiplied) and every other pixel stays transparent.
+	bool layered()
+	{
+		ctx->CopyResource(staging, colour);
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		if(FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+			return false;
+		uint32_t solid = 0, clear = 0;
+		bool ok = true;
+		for(uint32_t y = 0; y < h; ++y)
+			for(uint32_t x = 0; x < w; ++x)
+			{
+				const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * 4;
+				solid += p[3] > 200;
+				clear += p[3] == 0;
+				ok = ok && p[0] <= p[3] + 1 && p[1] <= p[3] + 1 && p[2] <= p[3] + 1;
+			}
+		ctx->Unmap(staging, 0);
+		return ok && solid > 20 && clear > w * h / 2;
+	}
+	// The sum of red minus blue: brown letters are above 0, blue ones below.
+	int warmth()
+	{
+		ctx->CopyResource(staging, colour);
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		int sum = 0;
+		if(FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+			return 0;
+		for(uint32_t y = 0; y < h; ++y)
+			for(uint32_t x = 0; x < w; ++x)
+			{
+				const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * 4;
+				sum += p[0] - p[2];
+			}
+		ctx->Unmap(staging, 0);
+		return sum;
+	}
 	// pixels that are not the clear colour; alphaOk: every pixel's alpha is still 255
 	uint32_t lit(bool* alphaOk)
 	{
@@ -577,6 +615,13 @@ static void TestModule()
 	const Case cases[] = {
 		{"", true, false},                                                              // every default: off
 		{"[Extras]\nVisibleAreaOutline = 1\n", true, false},                            // the category switch at 0
+		{"[Extras]\nRiverNames = 1\n", true, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", false, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", false, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nWaterNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nWaterNames = 2\n", false, false},
 		{"[Extras]\nEnableVisualAdditions = 1\n", true, false},                         // its own flag at 0
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", true, true},  // both on
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", false, false},   // the fog off: off (E6)
@@ -627,12 +672,106 @@ static void TestModule()
 	char line[512];
 	m->totalsLine(line, sizeof(line));
 	CHECK(strstr(line, "extras: VisibleAreaOutline: on;") != nullptr && strstr(line, "drawn 1") != nullptr);
+	// River lettering uses the same table as the fog. English avoids requiring
+	// a CJK font on the build host. Test both a fog-only change and a table edit.
+	Sp64Opt::Options names;
+	P("[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", names);
+	m->configure(names, true);
+	CHECK(m->labelsOn());
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);
+	std::vector<SrvFeed::PlotRecord> records(24);
+	for(int x = 0; x < 6; ++x)
+	{
+		records[12+x].known = SrvFeed::kPlotKnownRiverEdges;
+		records[12+x].riverEdges = 6;
+	}
+	f.plots = records.data();
+	f.plotKey = 1;
+	f.viewProj[0] = 2.0f / 328;
+	f.viewProj[12] = 0;
+	m->drawLabels(t.ctx, f);
+	bool alphaOk = false;
+	CHECK(t.lit(&alphaOk) > 20 && alphaOk && log.has("map names: first draw:"));
+	t.clear(1.0f);
+	s.assign(24, PlotState::Unexplored);
+	f.fowStates = s.data();
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);
+	m->releaseDevice();
+	CHECK(m->initDevice(t.dev).ok());
+	s.assign(24, PlotState::Seen);
+	f.fowStates = s.data();
+	m->drawLabels(t.ctx, f);
+	Sleep(300);   // a name that comes back fades in
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20);
+	const float transparent[4] = {};
+	t.ctx->ClearRenderTargetView(t.rtv, transparent);
+	f.layer = true;
+	m->drawLabels(t.ctx, f);
+	CHECK(t.layered());
+	f.layer = false;
+	t.ctx->ClearRenderTargetView(t.rtv, transparent);
+	m->drawLabels(t.ctx, f);
+	CHECK(!t.layered());   // the scene's blend keeps the target's alpha: unusable in a layer
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.warmth() < 0);
+	// A mountain range instead of the river, in brown.
+	Sp64Opt::Options ranges;
+	P("[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", ranges);
+	m->configure(ranges, true);
+	CHECK(m->labelsOn());
+	for(auto& r : records) r.plotType = 2;
+	for(int x = 1; x < 5; ++x)
+	{
+		records[12+x].plotType = 0;
+		records[12+x].known |= 1;
+	}
+	f.plotKey++;
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20 && t.warmth() > 0);
+	// A lake in the same place, in blue.
+	Sp64Opt::Options waters;
+	P("[Extras]\nEnableVisualAdditions = 1\nWaterNames = 2\n", waters);
+	m->configure(waters, true);
+	CHECK(m->labelsOn());
+	for(auto& r : records)
+	{
+		r.known |= 1;
+		r.feature = -1;
+	}
+	for(int x = 1; x < 5; ++x)
+		records[6+x].plotType = records[12+x].plotType = 3;
+	f.plotKey++;
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);   // no table of names: none
+	auto naming = std::make_shared<SrvFeed::WaterNaming>();
+	naming->lakes.general.resize(1);
+	naming->lakes.general[0].zh = naming->lakes.general[0].en = L"Lake Tai";
+	SrvFeed::Batch tables;
+	tables.waterNames = naming;
+	m->onBatch(tables);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20 && t.warmth() < 0);
+	m->configure(names, true);
+	t.clear(1.0f);
+	for(auto& r : records) r.riverEdges = 0;
+	f.plotKey++;
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0 && m->labelsOn());
 	// off again: draw does nothing
 	Sp64Opt::Options off;
 	m->configure(off, true);
 	t.clear(1.0f);
 	m->draw(t.ctx, f);
-	CHECK(!m->anyOn() && t.lit(nullptr) == 0);
+	m->drawLabels(t.ctx, f);
+	CHECK(!m->anyOn() && !m->labelsOn() && t.lit(nullptr) == 0);
 	m->releaseDevice();
 }
 

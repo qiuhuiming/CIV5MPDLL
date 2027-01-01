@@ -45,6 +45,14 @@ void StandHit(const char* szMethod) { g_hits.push_back(szMethod); }
 // runs), 0 off, -1 not known
 static int g_damageEvents = 1, g_modOptReads = 0;
 int SrvDbBattleDamageEvents() { ++g_modOptReads; return g_damageEvents; }
+static std::vector<SrvMapNameRow> g_riverRows, g_mountainRows, g_waterRows;   // the table MapNames
+bool SrvDbMapNames(const char* kind, std::vector<SrvMapNameRow>& rows, int& maxDistance)
+{
+	rows = strcmp(kind, "RIVER") == 0 ? g_riverRows : strcmp(kind, "MOUNTAIN_RANGE") == 0 ? g_mountainRows : g_waterRows;
+	if (!rows.empty()) rows.back().name.en.assign(kind, kind + strlen(kind));   // the last row tells the kind
+	maxDistance = 12;
+	return !rows.empty();
+}
 // ticket 4932's call in srv_remote_feed.cpp (feed/srv_render_events.cpp is not built here): this test's link broke since
 // 4932 (found by 4726, 2026-11-20: "undefined symbol SrvRenderEvents::SetTurn")
 namespace SrvRenderEvents
@@ -165,6 +173,8 @@ struct Player : Stand_ICvPlayer1
 	bool IsTurnActive() const override { return turnActive; }
 	std::string embarkOverride;   // issue 0439
 	const char* GetEmbarkedGraphicOverride() override { return embarkOverride.c_str(); }
+	int start = -1;   // the plot index of the starting place, -1 none
+	ICvPlot1* GetStartingPlot() const override;
 	void Destroy() override { ++g_destroys; }
 };
 
@@ -1012,6 +1022,12 @@ static void TestEmbarkArt()
 // snapshot forced by a turn that goes back (iTurn < the last turn) or jumps, so the tests run in any order after the
 // unit tests (whose LeaveUpdates find no map and leave that state unset).
 static Map g_map;
+ICvPlot1* Player::GetStartingPlot() const
+{
+	if (start < 0) return nullptr;
+	++g_wrappers;
+	return &g_map.plots[(size_t)start];
+}
 static int g_rollTurn = 1000;   // the turns of these tests: each forced snapshot moves 10 ahead
 
 static bool Changed(const SrvFeed::Batch& b, uint32_t idx)
@@ -1848,6 +1864,72 @@ static void TestRollingTiming()
 	g_cfgRoll = INT32_MIN;
 }
 
+// the map names: the civilizations with a starting place, each with its own names and with those of the others of its group
+static void TestMapNames()
+{
+	g_test = "map-names";
+	auto row = [](int civ, const char* group, const wchar_t* name) {
+		SrvMapNameRow r;
+		r.civilization = civ;
+		r.group = group;
+		r.name.zh = r.name.en = name;
+		return r;
+	};
+	g_riverRows = {row(20, "A", L"a1"), row(20, "A", L"a2"), row(21, "A", L"b1"), row(22, "B", L"c1"), row(23, "", L"d1"), row(-1, "", L"x1")};
+	g_mountainRows = {row(23, "", L"m1"), row(-1, "", L"m2")};
+	g_waterRows = {row(-1, "", L"w1")};
+	Fresh(false);
+	const int starts[5] = {12, 30, 5, -1, 7}, civs[5] = {20, 23, 20, 20, 21};
+	for (int i = 0; i < 5; ++i)
+	{
+		g_players[i].start = starts[i];
+		g_players[i].civ = civs[i];
+		g_players[i].ever = true;
+	}
+	g_players[1].alive = false;   // dead, still named after
+	g_players[2].minor = true;    // a city-state names nothing
+	g_map.Init(7, 5);
+	g_context.map = &g_map;
+	g_rollTurn += 10;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);   // a snapshot
+	const SrvFeed::Batch b = Drained();
+	CHECK(b.riverNames != nullptr);
+	if (b.riverNames)
+	{
+		const std::vector<SrvFeed::MapNameHome>& h = b.riverNames->homes;
+		CHECK(b.riverNames->maxDistance == 12 && b.riverNames->general.size() == 1 && h.size() == 3);
+		if (h.size() == 3)
+		{
+			CHECK(h[0].plot == 12 && h[0].names.size() == 2 && h[0].names[1].zh == L"a2");
+			CHECK(h[0].groupNames.size() == 1 && h[0].groupNames[0].en == L"b1");
+			CHECK(h[1].plot == 30 && h[1].names.size() == 1 && h[1].groupNames.empty());   // no group
+			CHECK(h[2].plot == 7 && h[2].names.size() == 1 && h[2].groupNames.size() == 2);
+		}
+	}
+	CHECK(b.mountainNames != nullptr);   // the mountain ranges have their own names
+	if (b.mountainNames)
+	{
+		const SrvFeed::MapNaming& m = *b.mountainNames;
+		CHECK(m.general.size() == 1 && m.general[0].zh == L"m2" && m.homes.size() == 3);
+		CHECK(m.homes.size() == 3 && m.homes[0].names.empty() && m.homes[1].names.size() == 1 && m.homes[1].names[0].zh == L"m1");
+	}
+	CHECK(b.waterNames != nullptr);   // one table for each kind of waters
+	if (b.waterNames)
+	{
+		const SrvFeed::WaterNaming& w = *b.waterNames;
+		auto is = [](const SrvFeed::MapNaming& n, const wchar_t* kind) { return n.general.size() == 1 && n.general[0].en == kind && n.homes.size() == 3; };
+		CHECK(is(w.lakes, L"LAKE") && is(w.bays, L"BAY") && is(w.seas, L"SEA"));
+		CHECK(is(w.oceans, L"OCEAN") && is(w.north, L"OCEAN_NORTH") && is(w.south, L"OCEAN_SOUTH"));
+	}
+	const SrvFeed::Batch after = Drained();
+	CHECK(after.riverNames == nullptr && after.mountainNames == nullptr && after.waterNames == nullptr);   // handed over once
+	Balanced("map-names");
+	g_riverRows.clear();
+	g_mountainRows.clear();
+	g_waterRows.clear();
+	g_context.map = nullptr;
+}
+
 int main()
 {
 	TestCreated();
@@ -1879,6 +1961,7 @@ int main()
 	TestLoadSnapshotNotReached();
 	TestLoadSnapshotRefused();
 	TestRollingTiming();
+	TestMapNames();
 #ifdef FEED_TEST_INJECT_FAIL
 	g_test = "injected";
 	CHECK(1 == 2);

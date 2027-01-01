@@ -28,6 +28,7 @@
 // script scan fills MapScripts and its option tables after the boot) pulls them from a snapshot of the engine's
 // database, unless the DLL wrote them since the last check (SrvDbCheckEngine).
 #include "srv_remote.h"
+#include "srv_remote_feed.h"
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include "vp_dbfp.h"
@@ -677,6 +678,39 @@ int SrvDbBattleDamageEvents()
 			damage = v;
 	}
 	return battles != 0 && damage != 0 ? 1 : 0;
+}
+
+// For the names on the map (srv_remote_feed.cpp PublishMapNames): the tables that the DLL mod makes and another mod fills. Read
+// like the option above. kind: a constant of this program, no text from outside.
+bool SrvDbMapNames(const char* kind, std::vector<SrvMapNameRow>& rows, int& maxDistance)
+{
+	rows.clear();
+	const Connection* pDb = s_game;
+	if(!pDb)
+		pDb = SrvDb();
+	const std::string of = std::string(" WHERE Kind = '") + kind + "'";
+	Results names, limit;
+	if(!pDb || !pDb->Execute(names, ("SELECT ifnull(c.ID, -1), g.GroupType, n.NameZh, n.NameEn FROM MapNames n "
+	                                 "LEFT JOIN Civilizations c ON c.Type = n.CivilizationType "
+	                                 "LEFT JOIN MapNameGroups g ON g.CivilizationType = n.CivilizationType" + of +
+	                                 " AND (c.ID IS NOT NULL OR n.CivilizationType IS NULL) ORDER BY n.rowid").c_str()))
+		return false;
+	while(names.Step())
+	{
+		SrvMapNameRow r;
+		r.civilization = names.GetInt(0);
+		if(const char* sz = names.GetText(1))
+			r.group = sz;
+		if(const wchar_t* wsz = names.GetText16(2))
+			r.name.zh = wsz;
+		if(const wchar_t* wsz = names.GetText16(3))
+			r.name.en = wsz;
+		if(!r.name.zh.empty() && !r.name.en.empty())
+			rows.push_back(r);
+	}
+	if(pDb->Execute(limit, ("SELECT MaxDistance FROM MapNameKinds" + of).c_str()) && limit.Step())
+		maxDistance = limit.GetInt(0);
+	return true;
 }
 
 namespace

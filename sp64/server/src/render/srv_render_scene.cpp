@@ -1575,6 +1575,12 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	// t8); failures are counted and LOUD by the module, the frame stands
 	if(m_models)
 		m_models->drawScene(ctx, rtv, dsv, w, h, modelsFrameTextures());
+	// Cartographic text stays above tree canopies and models. By default the game draws the resources, improvements, cities
+	// and units itself, over this scene's colour: then the text goes into the fog overlay, which the composite draws over
+	// them and under the interface. drawEnd adds the clouds to that layer later, so they still cover the text. Without an
+	// overlay the text is above the server's own models only.
+	if(m_extras && m_extras->labelsOn())
+		extrasDraw(ctx, fogOverlay ? fogOverlay : rtv, dsv, w, h, f, true, fogOverlay != nullptr);
 	// epic 0375, issue 4454: the units' scene pass after the water and the ice, before the cloud planes (stock draws models
 	// before them, fog-of-war.md 5.4; unit-server-scene.md 7), into the sink's colour and depth; failures are counted and
 	// LOUD by the unit scene, the frame stands
@@ -4025,7 +4031,7 @@ void Scene::configureExtras(const Sp64Opt::Options& o, bool fogConfigured)
 }
 
 void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-                       const SceneFrame& f)
+                       const SceneFrame& f, bool labels, bool layer)
 {
 	if(!m_extras)
 		return;
@@ -4054,7 +4060,16 @@ void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID
 		ef.fowGeneration = m_fow.fogGeneration();
 	}
 	ef.frameId = f.frameId;
-	m_extras->draw(ctx, ef);
+	ef.layer = layer;
+	if(labels)
+	{
+		size_t count = 0;
+		ef.plots = m_fow.plotTable(count, ef.plotKey);
+		if(ef.plots && count == size_t(ef.fowW) * ef.fowH)
+			m_extras->drawLabels(ctx, ef);
+	}
+	else
+		m_extras->draw(ctx, ef);
 }
 
 }  // namespace srvrender
@@ -4069,7 +4084,8 @@ std::unique_ptr<SceneExtras> MakeSceneExtras() { return g_extrasFactory ? g_extr
 // mc-red 2026-11-22: the ids Extras::configure (srv_extras.cpp) reads; a new scene extra is added here too
 bool SceneExtrasWanted(const Sp64Opt::Options& o)
 {
-	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline};
+	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline, Sp64Opt::kRiverNames, Sp64Opt::kMountainNames,
+	                                    Sp64Opt::kWaterNames};
 	for(Sp64Opt::Id id : kIds)
 		if(Sp64Opt::Extra(o, id).on)
 			return true;

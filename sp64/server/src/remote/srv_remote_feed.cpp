@@ -16,6 +16,8 @@
 // changed): CvDllCity.cpp 143-146 / 148-151 return m_pCity->getX() / getY(), CvCity.h 549-552 / 554-557 inline
 // `return m_iX;` / `return m_iY;` (the fork at the D30 audit's commit 1b87dd185, where ICvCity1::GetID's audited row
 // cites CvCity.h 541-544): plain member reads, no side effect (research unit-combat-server.md 18.37.3).
+// ICvPlayer1::GetStartingPlot, called only in ReadMapNames. Audited here, server-only: CvPlayer::getStartingPlot looks the two
+// saved members m_iStartingX and m_iStartingY up in the map (plotCheckInvalid): no side effect.
 // Issue 4452 (epic 0375, the unit feed; unit-server-scene.md 2.1-2.5), all pure (pure-methods.tsv; the rows of
 // GetDamage, GetMaxHitPoints, IsEmbarked, ICvPlayer1::GetArtStyleType / IsBarbarian and the ICvCombatInfo1 getters were
 // added by 4452 from the DLL fork at the x64 pin, tracker/issues/4459-premise-reads.md):
@@ -442,6 +444,62 @@ namespace
 	volatile LONG s_lLoadArmed = 0;                // a sequence began (a call whose id was not above the previous one)
 	                                               // and no LeaveUpdate came since
 
+	// The names of one kind on the map: where every major civilization started and what the database gives it.
+	std::shared_ptr<const SrvFeed::MapNaming> ReadMapNames(ICvGame1* pGame, const char* kind)
+	{
+		auto naming = std::make_shared<SrvFeed::MapNaming>();
+		std::vector<SrvMapNameRow> rows;
+		if(!SrvDbMapNames(kind, rows, naming->maxDistance))
+		{
+			SrvLog("feed: map names: %s: no tables in the database", kind);
+			return naming;
+		}
+		for(const SrvMapNameRow& r : rows)
+			if(r.civilization < 0)
+				naming->general.push_back(r.name);
+		for(int i = 0; i < 64; ++i)
+		{
+			ICvPlayer1* p = pGame->GetPlayer((PlayerTypes)i);
+			if(!p)
+				continue;
+			ICvPlot1* pPlot = p->IsEverAlive() && !p->IsMinorCiv() && !p->IsBarbarian() ? p->GetStartingPlot() : NULL;
+			if(pPlot)
+			{
+				SrvFeed::MapNameHome home;
+				home.plot = pPlot->GetPlotIndex();
+				pPlot->Destroy();
+				const int iCiv = (int)p->GetCivilizationType();
+				std::string group;
+				for(const SrvMapNameRow& r : rows)
+					if(r.civilization == iCiv)
+					{
+						home.names.push_back(r.name);
+						group = r.group;
+					}
+				for(const SrvMapNameRow& r : rows)
+					if(r.civilization >= 0 && r.civilization != iCiv && !group.empty() && r.group == group)
+						home.groupNames.push_back(r.name);
+				naming->homes.push_back(std::move(home));
+			}
+			p->Destroy();
+		}
+		SrvLog("feed: map names: %s: %u in the database, %u civilizations with a starting place, at most %d plots away", kind,
+		       (unsigned)rows.size(), (unsigned)naming->homes.size(), naming->maxDistance);
+		return naming;
+	}
+
+	void PublishMapNames(ICvGame1* pGame)
+	{
+		auto waters = std::make_shared<SrvFeed::WaterNaming>();
+		waters->lakes = *ReadMapNames(pGame, "LAKE");
+		waters->bays = *ReadMapNames(pGame, "BAY");
+		waters->seas = *ReadMapNames(pGame, "SEA");
+		waters->oceans = *ReadMapNames(pGame, "OCEAN");
+		waters->north = *ReadMapNames(pGame, "OCEAN_NORTH");
+		waters->south = *ReadMapNames(pGame, "OCEAN_SOUTH");
+		SrvFeed::SetMapNames(ReadMapNames(pGame, "RIVER"), ReadMapNames(pGame, "MOUNTAIN_RANGE"), waters);
+	}
+
 	// The snapshot / refresh point. bAtLoad (ticket 0529): called from AfterSetupGraphical under the load screen, which
 	// takes a snapshot whatever the table and the turn say. Returns true when a snapshot was taken.
 	bool AtLeaveUpdateBody(ICvGameContext1* pCtx, ICvGame1* pGame, int iTurn, bool bAtLoad = false)
@@ -613,6 +671,7 @@ namespace
 				srvrender::FarmIdsResolved();
 				srvrender::ForestFeatureIdsResolved();   // epic 0431, ticket 4554: every feature on the map was read above
 				SrvFeed::EndSnapshot();
+				PublishMapNames(pGame);
 				s_bHaveTable = true;
 				s_bSnapshotNext = false;
 				s_bRefreshNext = bAtLoad;   // ticket 0529: the first Update after the load re-reads every plot
