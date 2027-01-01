@@ -1,12 +1,13 @@
 // River names in the world view. The plot-table cache is independent of camera and fog.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <memory>
 #include "river_paths.h"
 #include "river_text.h"
 #include "c5r/fow/fow.h"
 #include "c5r/heightfield/heightfield.h"
 
-namespace SrvFeed { struct PlotRecord; }
+namespace SrvFeed { struct PlotRecord; struct MapNaming; }
 
 namespace srvextras { namespace rivers {
 
@@ -21,8 +22,9 @@ struct View
 class Layout
 {
 public:
-	// key changes on every reread of the fog scene's plot table, not just on a reload.
-	void update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX, bool english);
+	// key changes on every reread of the fog scene's plot table, not just on a reload. naming: the feed's, null = none.
+	void update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX,
+	            const std::shared_ptr<const SrvFeed::MapNaming>& naming, bool english);
 	// Once per frame, 'now' in seconds from any steady clock. A name belongs to a place on its river and moves with
 	// the land. When the camera rests and a clearly more central place is free, it fades out and in again there.
 	void place(const View& view, double now, std::vector<Glyph>& out);
@@ -45,6 +47,7 @@ private:
 	unsigned m_w = 0, m_h = 0;
 	bool m_wrap = false, m_english = false;
 	std::vector<uint8_t> m_bits;
+	std::shared_ptr<const SrvFeed::MapNaming> m_naming;
 	std::vector<River> m_rivers;
 	std::vector<Label> m_labels;   // one per river
 	double m_time = -1;            // of the last place(), -1 before the first on this map

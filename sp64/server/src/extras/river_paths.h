@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+namespace SrvFeed { struct MapNaming; }
+
 namespace srvextras { namespace rivers {
 
 // Exact hex corners, in thirds of a plot in axial coordinates (q = x - floor(y / 2), r = y).
@@ -21,12 +23,15 @@ struct Edge
 struct River
 {
 	std::vector<Edge> edges;
-	std::wstring name;
+	std::wstring name;   // given by NameRivers
 };
 
 // bits[y*w+x] = PlotRecord::riverEdges (1 east, 2 south-east, 4 south-west). Trace the full
 // map once, then clip each path for the active team's visibility when placing text.
 // Returned longest first. No DLL, graphics, locale or simulation RNG dependencies.
-std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& bits, bool english = false);
+std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& bits);
+// A name for each river of Trace's result (map_naming.h), the longest first. A number when the names are used up.
+void NameRivers(std::vector<River>& rivers, int w, int h, bool wrapX, const std::vector<uint8_t>& bits,
+                const SrvFeed::MapNaming& naming, bool english);
 
 }}  // namespace srvextras::rivers

@@ -540,3 +540,25 @@ INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WAIT_OUTSIDE_TURNS', 2);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_DISTANCE_OUTSIDE', 30);	-- tiles from a city, for roads and land outside
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_NEW_CITY_TURNS', 15);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WORK_RATE_PERCENT', 100);	-- after all bonuses
+
+-- Names of places on the map, only for the display in the 64-bit renderer ([Extras] RiverNames of SP64Options.ini).
+-- A kind of places. The renderer knows RIVER.
+create table if not exists MapNameKinds (
+	Kind text primary key not null,
+	MaxDistance integer not null									-- tiles from a starting place to the places that it names
+);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('RIVER', 12);
+-- A place belongs to the major civilization whose starting place is nearest. Its most important place, such as the longest river, gets its first
+-- name in this table, the next one the second. No name appears twice on a map: one that several civilizations have goes to the most important place.
+create table if not exists MapNames (
+	Kind text not null references MapNameKinds(Kind),
+	CivilizationType text default null references Civilizations(Type),		-- null: a general name, for places without a civilization near
+	NameZh text not null,
+	NameEn text not null											-- plain letters without accents
+);
+-- When its own names are used up, a civilization borrows from the others of its group, first from those that are not in the game.
+-- After that it gets general names, but never one that a civilization in the game has as its own.
+create table if not exists MapNameGroups (
+	CivilizationType text primary key not null references Civilizations(Type),
+	GroupType text not null											-- any name
+);

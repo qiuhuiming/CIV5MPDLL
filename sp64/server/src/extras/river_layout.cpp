@@ -6,7 +6,8 @@
 
 namespace srvextras { namespace rivers {
 
-void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX, bool english)
+void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX,
+                    const std::shared_ptr<const SrvFeed::MapNaming>& naming, bool english)
 {
 	using c5r::heightfield::kMaxPlots;
 	if(!plots || w == 0 || h == 0 || w > kMaxPlots || h > kMaxPlots)
@@ -14,7 +15,7 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 		*this = Layout();
 		return;
 	}
-	bool changed = w != m_w || h != m_h || m_wrap != wrapX || m_english != english;
+	bool changed = w != m_w || h != m_h || m_wrap != wrapX || m_english != english || m_naming != naming;
 	if(!changed && key == m_key)
 		return;
 	m_key = key;
@@ -22,6 +23,7 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 	m_h = h;
 	m_wrap = wrapX;
 	m_english = english;
+	m_naming = naming;
 	m_bits.resize(size_t(w) * h);
 	for(size_t i = 0; i < m_bits.size(); ++i)
 	{
@@ -32,7 +34,8 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 	}
 	if(changed)
 	{
-		m_rivers = Trace(int(w), int(h), wrapX, m_bits, english);
+		m_rivers = Trace(int(w), int(h), wrapX, m_bits);
+		NameRivers(m_rivers, int(w), int(h), wrapX, m_bits, naming ? *naming : SrvFeed::MapNaming(), english);
 		m_labels.assign(m_rivers.size(), Label());
 		m_time = -1;
 	}

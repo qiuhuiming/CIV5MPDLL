@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../src/extras/river_paths.h"
 #include <cassert>
-#include <set>
 
 using namespace srvextras::rivers;
 
@@ -76,26 +75,6 @@ void Wrapping()
 		assert(e.neighbor == -1);
 }
 
-void Names()
-{
-	const int w = 5, h = 150;
-	const std::vector<uint8_t> bits(w * h, 6);
-	const auto zh = Trace(w, h, false, bits);
-	const auto again = Trace(w, h, false, bits);
-	const auto en = Trace(w, h, false, bits, true);
-	assert(zh.size() == h && again.size() == h && en.size() == h);
-	std::set<std::wstring> chinese, english;
-	for(int i = 0; i < h; ++i)
-	{
-		assert(chinese.insert(zh[i].name).second && english.insert(en[i].name).second);
-		assert(zh[i].name == again[i].name && zh[i].name != en[i].name);
-		assert(zh[i].edges.size() == 2 * w && en[i].edges.size() == 2 * w);
-		assert(zh[i].edges.front().plot == en[i].edges.front().plot);
-		if(i < 100)
-			assert(zh[i].name[0] > 127);
-	}
-}
-
 }  // namespace
 
 int main()
@@ -106,5 +85,4 @@ int main()
 	assert(Trace(2, 1, false, {8, 8}).empty()); // unused bits
 	Fork();
 	Wrapping();
-	Names();
 }

@@ -24,6 +24,7 @@ struct Scene
 	PlotState fog[W*H] = {};
 	float vp[16] = {};
 	Layout layout;
+	std::shared_ptr<const SrvFeed::MapNaming> naming;
 	std::vector<Glyph> letters;
 	double now = 0;
 
@@ -52,7 +53,7 @@ struct Scene
 	void draw(unsigned key = 1, bool english = false, double seconds = 1.0/60)
 	{
 		now += seconds;
-		layout.update(plots, key, W, H, grid.wrapX, english);
+		layout.update(plots, key, W, H, grid.wrapX, naming, english);
 		layout.place({grid, fog, vp, 1536, 864}, now, letters);
 	}
 

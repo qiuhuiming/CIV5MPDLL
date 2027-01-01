@@ -1,5 +1,6 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "river_paths.h"
+#include "map_naming.h"
 #include <algorithm>
 #include <climits>
 #include <map>
@@ -82,49 +83,9 @@ void TraceComponent(Vertex* root, std::vector<Link>& links, std::vector<int>& he
 	}
 }
 
-std::wstring Name(size_t rank, uint32_t seed, bool english)
-{
-	static const struct { const wchar_t *zh, *en; } names[] = {
-		{L"尼罗河", L"Nile"}, {L"长江", L"Yangtze"}, {L"多瑙河", L"Danube"}, {L"亚马孙河", L"Amazon"},
-		{L"伏尔加河", L"Volga"}, {L"黄河", L"Yellow River"}, {L"塞纳河", L"Seine"}, {L"恒河", L"Ganges"},
-		{L"湄公河", L"Mekong"}, {L"密西西比河", L"Mississippi"}, {L"莱茵河", L"Rhine"}, {L"黑龙江", L"Amur"},
-		{L"泰晤士河", L"Thames"}, {L"松花江", L"Songhua"}, {L"塔里木河", L"Tarim"}, {L"刚果河", L"Congo"},
-		{L"印度河", L"Indus"}, {L"叶尼塞河", L"Yenisei"}, {L"科罗拉多河", L"Colorado"}, {L"雅鲁藏布江", L"Yarlung Tsangpo"},
-		{L"易北河", L"Elbe"}, {L"淮河", L"Huai"}, {L"勒拿河", L"Lena"}, {L"奥里诺科河", L"Orinoco"},
-		{L"第聂伯河", L"Dnieper"}, {L"珠江", L"Pearl River"}, {L"罗讷河", L"Rhone"}, {L"赞比西河", L"Zambezi"},
-		{L"墨累河", L"Murray"}, {L"阿姆河", L"Amu Darya"}, {L"台伯河", L"Tiber"}, {L"底格里斯河", L"Tigris"},
-		{L"伊犁河", L"Ili"}, {L"乌拉尔河", L"Ural"}, {L"鄂毕河", L"Ob"}, {L"幼发拉底河", L"Euphrates"},
-		{L"约旦河", L"Jordan"}, {L"汉江", L"Han"}, {L"田纳西河", L"Tennessee"}, {L"维斯瓦河", L"Vistula"},
-		{L"巴拉那河", L"Parana"}, {L"海河", L"Hai"}, {L"尼日尔河", L"Niger"}, {L"卢瓦尔河", L"Loire"},
-		{L"塔霍河", L"Tagus"}, {L"辽河", L"Liao"}, {L"顿涅茨河", L"Donets"}, {L"阿肯色河", L"Arkansas"},
-		{L"渭河", L"Wei"}, {L"湘江", L"Xiang"}, {L"赣江", L"Gan"}, {L"嘉陵江", L"Jialing"},
-		{L"钱塘江", L"Qiantang"}, {L"嫩江", L"Nen"}, {L"沅江", L"Yuan"}, {L"闽江", L"Min"},
-		{L"浑河", L"Hun"}, {L"涪江", L"Fu"}, {L"乌江", L"Wu"}, {L"大渡河", L"Dadu"},
-		{L"西江", L"Xi"}, {L"怒江", L"Nu"}, {L"鸭绿江", L"Yalu"}, {L"图们江", L"Tumen"},
-		{L"雅砻江", L"Yalong"}, {L"汾河", L"Fen"}, {L"永定河", L"Yongding"}, {L"漓江", L"Li"},
-		{L"伊洛瓦底江", L"Irrawaddy"}, {L"红河", L"Red River"}, {L"湄南河", L"Chao Phraya"}, {L"利根川", L"Tone"},
-		{L"亚穆纳河", L"Yamuna"}, {L"克里希纳河", L"Krishna"}, {L"讷尔默达河", L"Narmada"}, {L"哥达瓦里河", L"Godavari"},
-		{L"锡尔河", L"Syr Darya"}, {L"额尔齐斯河", L"Irtysh"}, {L"安加拉河", L"Angara"}, {L"石勒喀河", L"Shilka"},
-		{L"科雷马河", L"Kolyma"}, {L"伯朝拉河", L"Pechora"}, {L"顿河", L"Don"}, {L"奥得河", L"Oder"},
-		{L"美因河", L"Main"}, {L"摩泽尔河", L"Moselle"}, {L"索恩河", L"Saone"}, {L"波河", L"Po"},
-		{L"加龙河", L"Garonne"}, {L"埃布罗河", L"Ebro"}, {L"杜罗河", L"Douro"}, {L"香农河", L"Shannon"},
-		{L"奥兰治河", L"Orange"}, {L"塞内加尔河", L"Senegal"}, {L"沃尔特河", L"Volta"}, {L"林波波河", L"Limpopo"},
-		{L"奥卡万戈河", L"Okavango"}, {L"青尼罗河", L"Blue Nile"}, {L"白尼罗河", L"White Nile"}, {L"冈比亚河", L"Gambia"},
-		{L"哥伦比亚河", L"Columbia"}, {L"密苏里河", L"Missouri"}, {L"圣劳伦斯河", L"St Lawrence"}, {L"育空河", L"Yukon"},
-		{L"麦肯齐河", L"Mackenzie"}, {L"俄亥俄河", L"Ohio"}, {L"哈得孙河", L"Hudson"}, {L"格兰德河", L"Rio Grande"},
-		{L"马德拉河", L"Madeira"}, {L"内格罗河", L"Negro"}, {L"巴拉圭河", L"Paraguay"}, {L"乌拉圭河", L"Uruguay"},
-		{L"达令河", L"Darling"}, {L"怀卡托河", L"Waikato"}, {L"弗林德斯河", L"Flinders"}, {L"库珀溪", L"Cooper Creek"}
-	};
-	const size_t count = sizeof(names) / sizeof(names[0]);
-	if(rank >= count)
-		return english ? L"River " + std::to_wstring(rank + 1) : std::to_wstring(rank + 1) + L"号河";
-	const auto& name = names[(seed % count + rank) % count];
-	return english ? name.en : name.zh;
-}
-
 }  // namespace
 
-std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& bits, bool english)
+std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& bits)
 {
 	if(w <= 0 || h <= 0 || w > INT_MAX / 12 / h || bits.size() != size_t(w) * h)
 		return {};
@@ -136,11 +97,9 @@ std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& b
 	};
 
 	std::vector<Link> links;
-	uint32_t seed = 2166136261u;
 	for(int i = 0; i < w * h; ++i)
 	{
 		const int mask = bits[i] & 7;
-		seed = (seed ^ uint32_t(mask)) * 16777619u;
 		if(!mask)
 			continue;
 
@@ -175,7 +134,6 @@ std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& b
 	for(int head : heads)
 	{
 		River river;
-		river.name = Name(result.size(), seed, english);
 		river.edges.reserve(links[head].length);
 		for(int i = head; i >= 0; i = links[i].next)
 		{
@@ -192,6 +150,32 @@ std::vector<River> Trace(int w, int h, bool wrapX, const std::vector<uint8_t>& b
 		result.push_back(std::move(river));
 	}
 	return result;
+}
+
+void NameRivers(std::vector<River>& rivers, int w, int h, bool wrapX, const std::vector<uint8_t>& bits,
+                const SrvFeed::MapNaming& naming, bool english)
+{
+	uint32_t seed = 2166136261u;
+	for(uint8_t b : bits)
+		seed = (seed ^ uint32_t(b & 7)) * 16777619u;
+	std::vector<std::vector<int>> banks(rivers.size());
+	for(size_t i = 0; i < rivers.size(); ++i)
+		for(const Edge& e : rivers[i].edges)
+		{
+			banks[i].push_back(e.plot);
+			banks[i].push_back(e.neighbor);
+		}
+	const auto names = AssignNames(banks, w, h, wrapX, seed, naming, english);
+	int number = 0;
+	for(size_t i = 0; i < rivers.size(); ++i)
+	{
+		rivers[i].name = names[i];
+		if(names[i].empty())
+		{
+			++number;
+			rivers[i].name = english ? L"River " + std::to_wstring(number) : std::to_wstring(number) + L"\u53f7\u6cb3";
+		}
+	}
 }
 
 }}  // namespace srvextras::rivers

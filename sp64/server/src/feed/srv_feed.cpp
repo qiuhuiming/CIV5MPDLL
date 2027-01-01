@@ -63,6 +63,7 @@ std::vector<CombatMember> g_members;
 std::vector<LateCombatResult> g_late;
 const size_t kLateCap = 256;
 uint64_t g_lateLost = 0;
+std::shared_ptr<const MapNaming> g_riverNames;   // not drained yet
 bool g_lateKept = true;   // SetLateResultsKept (the tests' negative)
 const size_t kPathPlotsCapDefault = 1u << 22, kCombatsCapDefault = 65536, kMembersCapDefault = 1u << 20;
 size_t g_pathPlotsCap = kPathPlotsCapDefault, g_combatsCap = kCombatsCapDefault, g_membersCap = kMembersCapDefault;
@@ -428,6 +429,15 @@ bool SetCombatResult(uint32_t seq, uint32_t returned)
 	return ok;
 }
 
+void SetRiverNames(std::shared_ptr<const MapNaming> r)
+{
+	if (!g_enabled) return;
+	AcquireSRWLockExclusive(&g_lock);
+	g_riverNames = std::move(r);
+	g_dirty = true;
+	ReleaseSRWLockExclusive(&g_lock);
+}
+
 void SetPlayer(const PlayerRecord& r)
 {
 	if (!g_enabled || !g_unitsEnabled) return;
@@ -695,6 +705,7 @@ bool Drain(Batch& out)
 	out.changedPlots.clear();
 	out.pathPlots.clear(); out.paths.clear(); out.players.clear(); out.combats.clear(); out.combatMembers.clear();
 	out.lateResults.clear();
+	out.riverNames.reset();
 	AcquireSRWLockExclusive(&g_lock);
 	// issue 4452: the unit side tables of this batch and the changed player rows
 	out.pathPlots.swap(g_pathPlots);
@@ -703,6 +714,7 @@ bool Drain(Batch& out)
 	out.combatMembers.swap(g_members);
 	out.lateResults.swap(g_late);   // issue 4783
 	out.lateResultsLost = g_lateLost;
+	out.riverNames.swap(g_riverNames);
 	for (int p : g_playersChanged) out.players.push_back(g_players[p]);
 	g_playersChanged.clear();
 	out.unitTableGen = g_unitGen;
@@ -813,6 +825,7 @@ void ResetForTest()
 	g_units.clear(); g_pre.clear(); g_unitGen = 0;
 	g_pathPlots.clear(); g_paths.clear(); g_combats.clear(); g_members.clear();
 	g_late.clear(); g_lateLost = 0; g_lateKept = true;   // issue 4783
+	g_riverNames.reset();
 	g_pathPlotsCap = kPathPlotsCapDefault; g_combatsCap = kCombatsCapDefault; g_membersCap = kMembersCapDefault;
 	for (int p = 0; p < 64; ++p) { g_playerSet[p] = false; g_players[p] = PlayerRecord(); }
 	g_playersChanged.clear(); g_playerGen = 0;

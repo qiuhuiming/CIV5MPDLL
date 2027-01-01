@@ -56,6 +56,8 @@ public:
 		// reads events of its own takes them here
 		m_batches++;
 		m_events += (int64_t)b.events.size();
+		if(b.riverNames)
+			m_naming = b.riverNames;
 	}
 
 	void draw(ID3D11DeviceContext* ctx, const ExtrasFrame& f) override
@@ -81,7 +83,7 @@ public:
 	{
 		if(!labelsOn() || !f.grid || !f.plots || !f.fowStates)
 			return;
-		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_names == 2);
+		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_naming, m_names == 2);
 		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, now, m_glyphs);
 		if(m_glyphs.empty())
@@ -120,6 +122,7 @@ private:
 	int m_names = 0;
 	bool m_drewNames = false;
 	rivers::Layout m_layout;
+	std::shared_ptr<const SrvFeed::MapNaming> m_naming;
 	rivers::TextRenderer m_text;
 	std::vector<rivers::Glyph> m_glyphs;
 	int64_t m_batches = 0, m_events = 0;

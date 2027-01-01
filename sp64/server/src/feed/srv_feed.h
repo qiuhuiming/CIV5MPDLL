@@ -21,6 +21,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <memory>
 #include <vector>
 #include <string>
 
@@ -394,6 +395,22 @@ struct LateCombatResult
 	uint32_t returned;       // the value the forwarded call returned (the EXE's event id)
 };
 
+// What the names of one kind on the map (extras/map_naming.h) need of the players and of the database, read at a load. One home
+// per major civilization with a starting place, also a dead one: the save keeps both, so the names stay the same all game.
+struct MapName { std::wstring zh, en; };
+struct MapNameHome
+{
+	int32_t plot = -1;                   // the starting place, y * width + x
+	std::vector<MapName> names;          // the civilization's own, best known first (table MapNames)
+	std::vector<MapName> groupNames;     // those of the other civilizations of its group (MapNameGroups)
+};
+struct MapNaming
+{
+	std::vector<MapNameHome> homes;      // in the order of the players
+	std::vector<MapName> general;        // for every other place (rows of MapNames without a civilization)
+	int maxDistance = 0;                 // plots from a home to a place that it names (MapNameKinds)
+};
+
 struct Batch
 {
 	std::vector<Event> events;          // events since the previous Drain, in seq order
@@ -410,6 +427,7 @@ struct Batch
 	uint32_t snapshotGen = 0;           // generation of the plot table (+1 per snapshot); a change means "re-read all"
 	uint32_t width = 0, height = 0;     // plot grid of the current table (0 before the first snapshot)
 	uint64_t dropped = 0;               // events dropped since the start (queue cap)
+	std::shared_ptr<const MapNaming> riverNames;   // set when new since the previous Drain
 };
 
 // ---- writers (DLL threads) ----
@@ -417,6 +435,8 @@ void Push(const Event& e);                                // seq assigned here
 void BeginSnapshot(uint32_t width, uint32_t height);      // a new table; plots default to all -1 / 0
 void SetPlot(uint32_t index, const PlotRecord& r);        // inside a snapshot, or a patch after one (marks it changed)
 void EndSnapshot();                                       // publishes the table (snapshotGen + 1, a kSnapshot event)
+
+void SetRiverNames(std::shared_ptr<const MapNaming> r);   // the next Drain hands it over
 
 // ---- reader (the render thread) ----
 // Moves the events and changed plots accumulated since the last call into `out` (cleared first). False when nothing

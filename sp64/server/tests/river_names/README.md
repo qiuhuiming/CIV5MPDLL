@@ -3,11 +3,14 @@
 Run from `sp64/` with a C++14 compiler and assertions enabled.
 
 ```sh
-c++ -std=c++14 -Iserver/src -Irender/include server/src/extras/river_paths.cpp \
+c++ -std=c++14 -Iserver/src server/src/extras/river_paths.cpp server/src/extras/map_naming.cpp \
   server/tests/river_names/test_paths.cpp -o /tmp/test_paths
 /tmp/test_paths
+c++ -std=c++14 -Iserver/src server/src/extras/map_naming.cpp server/src/extras/river_paths.cpp \
+  server/tests/river_names/test_map_naming.cpp -o /tmp/test_map_naming
+/tmp/test_map_naming
 c++ -std=c++14 -Iserver/src -Irender/include server/src/extras/river_paths.cpp \
-  server/src/extras/river_layout.cpp server/tests/river_names/test_layout.cpp -o /tmp/test_layout
+  server/src/extras/map_naming.cpp server/src/extras/river_layout.cpp server/tests/river_names/test_layout.cpp -o /tmp/test_layout
 /tmp/test_layout
 ```
 

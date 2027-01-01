@@ -9,6 +9,9 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
+#include <string>
+#include <vector>
+#include "feed/srv_feed.h"
 
 class ICvPlot1;
 class ICvCity1;
@@ -16,6 +19,16 @@ class ICvGame1;
 class ICvGameContext1;
 class ICvUnit1;
 class ICvCombatInfo1;
+
+// A row of the table MapNames, in its order (srv_remote_db.cpp; game-core thread).
+struct SrvMapNameRow
+{
+	int civilization = -1;   // CivilizationTypes, -1: a general name
+	std::string group;       // MapNameGroups, empty: none
+	SrvFeed::MapName name;
+};
+// The names of one kind and how far from a home they reach (MapNameKinds). False: the tables are missing.
+bool SrvDbMapNames(const char* kind, std::vector<SrvMapNameRow>& rows, int& maxDistance);
 
 namespace SrvRemoteFeed
 {
