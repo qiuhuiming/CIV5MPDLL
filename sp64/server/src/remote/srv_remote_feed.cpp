@@ -490,7 +490,14 @@ namespace
 
 	void PublishMapNames(ICvGame1* pGame)
 	{
-		SrvFeed::SetMapNames(ReadMapNames(pGame, "RIVER"), ReadMapNames(pGame, "MOUNTAIN_RANGE"));
+		auto waters = std::make_shared<SrvFeed::WaterNaming>();
+		waters->lakes = *ReadMapNames(pGame, "LAKE");
+		waters->bays = *ReadMapNames(pGame, "BAY");
+		waters->seas = *ReadMapNames(pGame, "SEA");
+		waters->oceans = *ReadMapNames(pGame, "OCEAN");
+		waters->north = *ReadMapNames(pGame, "OCEAN_NORTH");
+		waters->south = *ReadMapNames(pGame, "OCEAN_SOUTH");
+		SrvFeed::SetMapNames(ReadMapNames(pGame, "RIVER"), ReadMapNames(pGame, "MOUNTAIN_RANGE"), waters);
 	}
 
 	// The snapshot / refresh point. bAtLoad (ticket 0529): called from AfterSetupGraphical under the load screen, which

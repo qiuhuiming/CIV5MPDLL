@@ -19,7 +19,7 @@ struct Style
 	size_t shortest, longest;   // explored edges: no growth up to the first, all of it from the second
 };
 
-extern const Style kRiverStyle, kRangeStyle;
+extern const Style kRiverStyle, kRangeStyle, kWaterStyle;
 
 struct Place
 {

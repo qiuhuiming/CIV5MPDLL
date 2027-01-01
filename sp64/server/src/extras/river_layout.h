@@ -1,13 +1,14 @@
-// Names of rivers and mountain ranges in the world view. The plot-table cache is independent of camera and fog.
+// Names of rivers, mountain ranges and waters in the world view. The plot-table cache is independent of camera and fog.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <memory>
 #include "map_places.h"
+#include "water_areas.h"
 #include "river_text.h"
 #include "c5r/fow/fow.h"
 #include "c5r/heightfield/heightfield.h"
 
-namespace SrvFeed { struct PlotRecord; struct MapNaming; }
+namespace SrvFeed { struct PlotRecord; struct MapNaming; struct WaterNaming; }
 
 namespace srvextras { namespace rivers {
 
@@ -20,17 +21,18 @@ struct View
 };
 
 // The names of one kind: the option's value (0 none, 1 Chinese, 2 English) and what the feed knows of them, null = none.
-struct Names
+template<class Naming> struct Names
 {
 	int option = 0;
-	std::shared_ptr<const SrvFeed::MapNaming> naming;
+	std::shared_ptr<const Naming> naming;
 	bool operator==(const Names& o) const { return option == o.option && naming == o.naming; }
 };
 
 struct AllNames
 {
-	Names rivers, ranges;
-	bool operator==(const AllNames& o) const { return rivers == o.rivers && ranges == o.ranges; }
+	Names<SrvFeed::MapNaming> rivers, ranges;
+	Names<SrvFeed::WaterNaming> waters;
+	bool operator==(const AllNames& o) const { return rivers == o.rivers && ranges == o.ranges && waters == o.waters; }
 };
 
 class Layout
@@ -61,6 +63,7 @@ private:
 	bool m_wrap = false;
 	AllNames m_names;
 	std::vector<uint8_t> m_bits, m_mountain;
+	std::vector<waters::Plot> m_water;
 	std::vector<Place> m_places;   // the first ones choose their spots first
 	std::vector<Label> m_labels;   // one per place
 	double m_time = -1;            // of the last place(), -1 before the first on this map

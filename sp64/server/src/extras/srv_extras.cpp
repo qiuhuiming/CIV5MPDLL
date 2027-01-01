@@ -33,6 +33,7 @@ public:
 		m_outline.configure(s.on, nullptr, fogConfigured);
 		m_names.rivers.option = Sp64Opt::Extra(o, Sp64Opt::kRiverNames).value;
 		m_names.ranges.option = Sp64Opt::Extra(o, Sp64Opt::kMountainNames).value;
+		m_names.waters.option = Sp64Opt::Extra(o, Sp64Opt::kWaterNames).value;
 		if(labelsOn() && !fogConfigured)
 		{
 			Forward(this, "extras: map names: off, they require the fog of war plot table (render_fow=1)");
@@ -40,7 +41,7 @@ public:
 		}
 	}
 
-	bool labelsOn() const override { return m_names.rivers.option || m_names.ranges.option; }
+	bool labelsOn() const override { return m_names.rivers.option || m_names.ranges.option || m_names.waters.option; }
 	bool anyOn() const override { return m_outline.on() || labelsOn(); }
 
 	c5r::Status initDevice(ID3D11Device* dev) override { return m_outline.initDevice(dev); }
@@ -61,6 +62,8 @@ public:
 			m_names.rivers.naming = b.riverNames;
 		if(b.mountainNames)
 			m_names.ranges.naming = b.mountainNames;
+		if(b.waterNames)
+			m_names.waters.naming = b.waterNames;
 	}
 
 	void draw(ID3D11DeviceContext* ctx, const ExtrasFrame& f) override
@@ -113,7 +116,7 @@ public:
 	VisibleOutline& outline() { return m_outline; }
 
 private:
-	void labelsOff() { m_names.rivers.option = m_names.ranges.option = 0; }
+	void labelsOff() { m_names.rivers.option = m_names.ranges.option = m_names.waters.option = 0; }
 	static void Forward(void* ctx, const char* line)
 	{
 		Extras* self = static_cast<Extras*>(ctx);

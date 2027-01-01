@@ -410,6 +410,10 @@ struct MapNaming
 	std::vector<MapName> general;        // for every other place (rows of MapNames without a civilization)
 	int maxDistance = 0;                 // plots from a home to a place that it names (MapNameKinds)
 };
+struct WaterNaming
+{
+	MapNaming lakes, bays, seas, oceans, north, south;   // kinds LAKE, BAY, SEA, OCEAN, OCEAN_NORTH, OCEAN_SOUTH
+};
 
 struct Batch
 {
@@ -428,6 +432,7 @@ struct Batch
 	uint32_t width = 0, height = 0;     // plot grid of the current table (0 before the first snapshot)
 	uint64_t dropped = 0;               // events dropped since the start (queue cap)
 	std::shared_ptr<const MapNaming> riverNames, mountainNames;   // set when new since the previous Drain
+	std::shared_ptr<const WaterNaming> waterNames;                // the same
 };
 
 // ---- writers (DLL threads) ----
@@ -437,7 +442,8 @@ void SetPlot(uint32_t index, const PlotRecord& r);        // inside a snapshot, 
 void EndSnapshot();                                       // publishes the table (snapshotGen + 1, a kSnapshot event)
 
 // The names of each kind of places; the next Drain hands them over.
-void SetMapNames(std::shared_ptr<const MapNaming> rivers, std::shared_ptr<const MapNaming> mountains);
+void SetMapNames(std::shared_ptr<const MapNaming> rivers, std::shared_ptr<const MapNaming> mountains,
+                 std::shared_ptr<const WaterNaming> waters);
 
 // ---- reader (the render thread) ----
 // Moves the events and changed plots accumulated since the last call into `out` (cleared first). False when nothing

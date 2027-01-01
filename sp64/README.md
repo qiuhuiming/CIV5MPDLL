@@ -5,18 +5,19 @@
 这是 SP 版 64 位补丁的源码树，从 `x64-build-src` 分支的 `64bit/`（VP64 工具链）分离出来，
 去掉 VP 专属的文档、研究与发布流程，后续在这里继续去 VP 化。
 
-## 显示河流与山脉的名字（试验）
+## 显示河流、山脉与水域的名字（试验）
 
-用仓库根目录的 `build_sp64.cmd` 构建并部署新版补丁，正常启用 64 位渲染。退出游戏后，在文档目录 `My Games\Sid Meier's Civilization 5\SP64Options.ini` 的 `[Extras]` 段修改以下三项，去掉行首注释符，避免重复键。旧配置缺少 `RiverNames` 或 `MountainNames` 时可直接添加。
+用仓库根目录的 `build_sp64.cmd` 构建并部署新版补丁，正常启用 64 位渲染。退出游戏后，在文档目录 `My Games\Sid Meier's Civilization 5\SP64Options.ini` 的 `[Extras]` 段修改以下四项，去掉行首注释符，避免重复键。旧配置缺少 `RiverNames`、`MountainNames` 或 `WaterNames` 时可直接添加。
 
 ```ini
 [Extras]
 EnableVisualAdditions = 1
 RiverNames = 1
 MountainNames = 1
+WaterNames = 1
 ```
 
-`RiverNames`（河流）和 `MountainNames`（山脉）各自取 `0` 关闭（默认），`1` 中文，`2` 英文。中文需要系统字体支持。`EnableVisualAdditions` 也会启用其他已勾选的视觉选项。重启游戏后，找一段两岸都已探索的长河，在中等缩放下查看。可搜索渲染日志中的 `map names: first draw` 或 `map names: off`。
+`RiverNames`（河流）、`MountainNames`（山脉）和 `WaterNames`（湖、海湾、海和大洋）各自取 `0` 关闭（默认），`1` 中文，`2` 英文。中文需要系统字体支持。`EnableVisualAdditions` 也会启用其他已勾选的视觉选项。重启游戏后，找一段两岸都已探索的长河，在中等缩放下查看。可搜索渲染日志中的 `map names: first draw` 或 `map names: off`。
 
 每条河归出生点离它最近的主要文明，用数据库表 `MapNames`（`Kind` 为 `RIVER`）里该文明的名字，最长的河用第一个。名字用完后，借用 `MapNameGroups` 里同组文明的名字，先借不在场的。离所有出生点都超过 `MapNameKinds.MaxDistance`（默认 12 格）的河、没有填表的文明，以及借也借不到的，用 `CivilizationType` 为空的通用名字，再不够就用编号。表由 DLL 模组创建，内容由超级大国填写（`Gameplay/SQL/MapNames`），没有内容时全部用编号。同一局里名字不重复，读档后不变，被灭的文明也保留河名。没遇到该文明时河名也照样显示。日志中的 `feed: map names: RIVER` 一行写明读到了多少。
 
@@ -26,7 +27,15 @@ MountainNames = 1
 
 三座及以上相连的山（含自然奇观里的山）算一条山脉，只有一个名字，按同一套规则分配（`Kind` 为 `MOUNTAIN_RANGE`，内容在 `MountainNames.sql`），山最多的用第一个名字。相隔最远的两座山之间的路径作为山脊，名字用棕色沿山脊排开，压在山上。至少探索到其中三座山才显示，也不会伸进未探索的地方。山脉越长，字越大、越疏。河名先占位置，山脉名会避开它。
 
-[河网与排字测试](server/tests/river_names/README.md)
+水域名字按地图本身划分，与探索无关：
+
+- 湖（`LAKE`）：四周是陆地，4 到 40 格。更大的封闭水域算海。
+- 海湾（`BAY`）：5 到 40 格，十二个方向里至少九个在 5 格内有陆地，只有一个出口。整片水域不到 300 格时不分海湾。
+- 海（`SEA`）和大洋（`OCEAN`）：其余水域在变窄处切开，20 到 299 格是海，300 格以上是大洋。
+
+湖、海湾和海按上面的规则归最近的文明，内容在 `WaterNames.sql`。大洋不看文明，按大小取通用名字。中心在地图最北或最南四分之一的最大一片洋，用 `OCEAN_NORTH` 或 `OCEAN_SOUTH` 的名字。探索到其中一半（最多要求 30 格）后显示名字，名字排在水域较宽的部分，不伸进未探索的地方。水域名字最后占位置，会避开河名和山脉名。没有名字表时，水域不显示名字，也不用编号。
+
+[河网、水域与排字测试](server/tests/river_names/README.md)
 
 ## 结构
 

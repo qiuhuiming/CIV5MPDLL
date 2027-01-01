@@ -541,14 +541,23 @@ INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_MAX_DISTANCE_OUTSIDE', 30);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_NEW_CITY_TURNS', 15);
 INSERT INTO Defines(Name, Value) VALUES('LABOR_POWER_WORK_RATE_PERCENT', 100);	-- after all bonuses
 
--- Names of places on the map, only for the display in the 64-bit renderer ([Extras] RiverNames and MountainNames of SP64Options.ini).
--- A kind of places. The renderer knows RIVER and MOUNTAIN_RANGE, three or more connected mountains.
+-- Names of places on the map, only for the display in the 64-bit renderer ([Extras] RiverNames, MountainNames and WaterNames of
+-- SP64Options.ini).
+-- A kind of places. The renderer knows RIVER, MOUNTAIN_RANGE, three or more connected mountains, and the waters (sizes in
+-- sp64/server/src/extras/water_areas.h): LAKE, BAY, SEA, OCEAN, and OCEAN_NORTH and OCEAN_SOUTH for the largest ocean at that end of the map.
 create table if not exists MapNameKinds (
 	Kind text primary key not null,
 	MaxDistance integer not null									-- tiles from a starting place to the places that it names
 );
 INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('RIVER', 12);
 INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('MOUNTAIN_RANGE', 12);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('LAKE', 12);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('BAY', 12);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('SEA', 16);
+-- No starting place is nearer than that: oceans only have general names, in their order in MapNames, the largest ocean first.
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('OCEAN', 0);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('OCEAN_NORTH', 0);
+INSERT INTO MapNameKinds(Kind, MaxDistance) VALUES('OCEAN_SOUTH', 0);
 -- A place belongs to the major civilization whose starting place is nearest. Its most important place, such as the longest river, gets its first
 -- name in this table, the next one the second. No name appears twice on a map: one that several civilizations have goes to the most important place.
 create table if not exists MapNames (

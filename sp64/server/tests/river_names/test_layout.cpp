@@ -54,7 +54,7 @@ struct Scene
 	void draw(unsigned key = 1, bool english = false, double seconds = 1.0/60)
 	{
 		now += seconds;
-		layout.update(plots, key, W, H, grid.wrapX, names.ranges.option ? names : AllNames{{english ? 2 : 1, naming}, {}});
+		layout.update(plots, key, W, H, grid.wrapX, names.ranges.option ? names : AllNames{{english ? 2 : 1, naming}, {}, {}});
 		layout.place({grid, fog, vp, 1536, 864}, now, letters);
 	}
 
@@ -380,6 +380,52 @@ void Together()
 	s.draw();
 	assert(s.layout.count() == 1 && s.letters.size() == 6);
 }
+
+// A lake in a land without mountains or rivers.
+struct Waters : Scene
+{
+	Waters(int x0, int y0, int x1, int y1, float zoom = 1)
+	{
+		for(auto& p : plots) { p.known |= 1; p.plotType = 2; p.feature = -1; }
+		for(int y = y0; y <= y1; ++y)
+			for(int x = x0; x <= x1; ++x) plots[y*W+x].plotType = 3;
+		auto n = std::make_shared<SrvFeed::WaterNaming>();
+		n->lakes.general = {{L"\u6d1e\u5ead\u6e56", L"Lake Dongting"}};
+		n->seas.general = {{L"\u91cc\u6d77", L"Caspian Sea"}};
+		names.ranges.option = 1;   // none here, but the scene then takes 'names'
+		names.waters = {1, n};
+		vp[0] *= zoom;
+		vp[5] *= zoom;
+	}
+};
+
+void Water()
+{
+	Waters lake(5, 4, 8, 6);
+	lake.draw();
+	assert(lake.layout.count() == 1 && lake.letters.size() == 3 && lake.letters[0].ch == L'\u6d1e');
+	for(auto& g : lake.letters) assert(!g.earth && std::abs(g.angle) < 0.01f && std::abs(g.y - lake.letters[0].y) < 0.1f);
+	lake.names.waters.option = 2;
+	lake.draw();
+	assert(lake.letters.size() == 13 && lake.letters[0].ch == L'L');
+	// A sea has larger letters, and half of a small one must be explored before it has a name.
+	Waters sea(2, 2, 12, 7);
+	for(int i = 0; i < W*H; ++i) if(i % W > 5) sea.fog[i] = PlotState::Unexplored;
+	sea.draw();
+	assert(sea.layout.count() == 1 && sea.letters.empty());
+	for(auto& f : sea.fog) f = PlotState::Seen;
+	sea.draw(2);
+	lake.names.waters.option = 1;
+	lake.draw();
+	assert(sea.letters.size() == 2 && sea.letters[0].size > lake.letters[0].size);
+	// Ice has no name, and neither has water while the option is off.
+	for(auto& p : sea.plots) p.feature = 0;
+	sea.draw(3);
+	assert(sea.layout.count() == 0 && sea.letters.empty());
+	lake.names.waters.option = 0;
+	lake.draw();
+	assert(lake.layout.count() == 0);
+}
 } // namespace
 
 int main(int argc, char**)
@@ -413,4 +459,5 @@ int main(int argc, char**)
 	Apart();
 	Range();
 	Together();
+	Water();
 }

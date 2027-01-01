@@ -620,6 +620,8 @@ static void TestModule()
 		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", false, false},
 		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 1\n", true, true},
 		{"[Extras]\nEnableVisualAdditions = 1\nMountainNames = 2\n", false, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nWaterNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nWaterNames = 2\n", false, false},
 		{"[Extras]\nEnableVisualAdditions = 1\n", true, false},                         // its own flag at 0
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", true, true},  // both on
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", false, false},   // the fog off: off (E6)
@@ -733,6 +735,30 @@ static void TestModule()
 	t.clear(1.0f);
 	m->drawLabels(t.ctx, f);
 	CHECK(t.lit(nullptr) > 20 && t.warmth() > 0);
+	// A lake in the same place, in blue.
+	Sp64Opt::Options waters;
+	P("[Extras]\nEnableVisualAdditions = 1\nWaterNames = 2\n", waters);
+	m->configure(waters, true);
+	CHECK(m->labelsOn());
+	for(auto& r : records)
+	{
+		r.known |= 1;
+		r.feature = -1;
+	}
+	for(int x = 1; x < 5; ++x)
+		records[6+x].plotType = records[12+x].plotType = 3;
+	f.plotKey++;
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);   // no table of names: none
+	auto naming = std::make_shared<SrvFeed::WaterNaming>();
+	naming->lakes.general.resize(1);
+	naming->lakes.general[0].zh = naming->lakes.general[0].en = L"Lake Tai";
+	SrvFeed::Batch tables;
+	tables.waterNames = naming;
+	m->onBatch(tables);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20 && t.warmth() < 0);
 	m->configure(names, true);
 	t.clear(1.0f);
 	for(auto& r : records) r.riverEdges = 0;

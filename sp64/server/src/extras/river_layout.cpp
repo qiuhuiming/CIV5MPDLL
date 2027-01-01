@@ -7,12 +7,14 @@
 
 namespace srvextras { namespace rivers {
 
-namespace { const int8_t kMountain = 0; }   // PLOT_MOUNTAIN; the feed keeps the DLL's PlotTypes
+namespace { const int8_t kMountain = 0, kOcean = 3, kIce = 0; }   // PLOT_MOUNTAIN, PLOT_OCEAN, FEATURE_ICE: the feed keeps the DLL's types
 
 //                       earth  largest beside pitch gap    gapPitch spread smoothing margin shortest longest
 const Style kRiverStyle = {false, 24,     0.63f, 1,    1.35f, 0.35f,   0,     1,        0,     8,       28};
 // The steps are a third of a plot. The name of a small range stays in its middle, a long one may follow the view.
 const Style kRangeStyle = {true,  26,     0,     1.73f, 1.2f, 0,       1.4f,  12,       6,     12,      36};
+// Steps as in a range, always on a straight line.
+const Style kWaterStyle = {false, 26,     0,     1.73f, 1.2f, 0,       1,     0,        0,     0,       1};
 
 void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, unsigned h, bool wrapX, const AllNames& names)
 {
@@ -32,14 +34,18 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 	m_names = names;
 	m_bits.resize(size_t(w) * h);
 	m_mountain.resize(m_bits.size());
+	m_water.resize(m_bits.size());
 	for(size_t i = 0; i < m_bits.size(); ++i)
 	{
 		// Never invent edges from the old 'river on some edge' flag.
 		const uint8_t bits = (plots[i].known & SrvFeed::kPlotKnownRiverEdges) ? uint8_t(plots[i].riverEdges & 7) : 0;
 		const uint8_t mountain = (plots[i].known & 1) && plots[i].plotType == kMountain;
-		changed = changed || m_bits[i] != bits || m_mountain[i] != mountain;
+		const waters::Plot water = !(plots[i].known & 1) || plots[i].plotType != kOcean ? waters::Plot::Land :
+			plots[i].feature == kIce ? waters::Plot::Ice : waters::Plot::Water;
+		changed = changed || m_bits[i] != bits || m_mountain[i] != mountain || m_water[i] != water;
 		m_bits[i] = bits;
 		m_mountain[i] = mountain;
+		m_water[i] = water;
 	}
 	if(!changed)
 		return;
@@ -74,6 +80,27 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 			place.paths.push_back(std::move(range.ridge));
 			place.plots = std::move(range.plots);
 			place.needed = kSmallestRange;
+			m_places.push_back(std::move(place));
+		}
+	}
+	if(names.waters.option)
+	{
+		const bool english = names.waters.option == 2;
+		std::vector<waters::Area> areas = waters::Find(int(w), int(h), wrapX, m_water);
+		const std::vector<std::wstring> found = waters::Name(areas, int(w), int(h), wrapX,
+		                                                     names.waters.naming ? *names.waters.naming : SrvFeed::WaterNaming(), english);
+		for(size_t i = 0; i < areas.size(); ++i)
+		{
+			static const float growth[] = {0, 0, 0.5f, 1};   // by kind: an ocean has the largest letters
+			Place place;
+			place.style = &kWaterStyle;
+			place.name = found[i];
+			place.english = english;
+			place.paths = std::move(areas[i].lines);
+			// A glimpse of the coast does not give an ocean away.
+			place.needed = (std::min)(size_t(30), (areas[i].plots.size() + 1) / 2);
+			place.plots = std::move(areas[i].plots);
+			place.growth = growth[int(areas[i].kind)];
 			m_places.push_back(std::move(place));
 		}
 	}

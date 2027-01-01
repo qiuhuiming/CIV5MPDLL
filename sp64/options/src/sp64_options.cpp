@@ -439,6 +439,15 @@ const Def kDefs[kCount] = {
 	 "  2 = English.",
 	 kCatVisual, NULL,
 	 "Mountain range names on the map"},
+	{"Extras", "WaterNames", kTypeInt, 0, 0, 2,
+	 "Draws the names of large lakes, bays, seas and oceans on the world map.\n"
+	 "Needs ServerRenderer = 1 and EnableVisualAdditions = 1. The names are local to this\n"
+	 "display.\n"
+	 "  0 = off (default).\n"
+	 "  1 = Chinese.\n"
+	 "  2 = English.",
+	 kCatVisual, NULL,
+	 "Lake, bay and sea names on the map"},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop

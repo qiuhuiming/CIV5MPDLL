@@ -45,10 +45,11 @@ void StandHit(const char* szMethod) { g_hits.push_back(szMethod); }
 // runs), 0 off, -1 not known
 static int g_damageEvents = 1, g_modOptReads = 0;
 int SrvDbBattleDamageEvents() { ++g_modOptReads; return g_damageEvents; }
-static std::vector<SrvMapNameRow> g_riverRows, g_mountainRows;   // the table MapNames
+static std::vector<SrvMapNameRow> g_riverRows, g_mountainRows, g_waterRows;   // the table MapNames
 bool SrvDbMapNames(const char* kind, std::vector<SrvMapNameRow>& rows, int& maxDistance)
 {
-	rows = strcmp(kind, "RIVER") == 0 ? g_riverRows : strcmp(kind, "MOUNTAIN_RANGE") == 0 ? g_mountainRows : std::vector<SrvMapNameRow>();
+	rows = strcmp(kind, "RIVER") == 0 ? g_riverRows : strcmp(kind, "MOUNTAIN_RANGE") == 0 ? g_mountainRows : g_waterRows;
+	if (!rows.empty()) rows.back().name.en.assign(kind, kind + strlen(kind));   // the last row tells the kind
 	maxDistance = 12;
 	return !rows.empty();
 }
@@ -1876,6 +1877,7 @@ static void TestMapNames()
 	};
 	g_riverRows = {row(20, "A", L"a1"), row(20, "A", L"a2"), row(21, "A", L"b1"), row(22, "B", L"c1"), row(23, "", L"d1"), row(-1, "", L"x1")};
 	g_mountainRows = {row(23, "", L"m1"), row(-1, "", L"m2")};
+	g_waterRows = {row(-1, "", L"w1")};
 	Fresh(false);
 	const int starts[5] = {12, 30, 5, -1, 7}, civs[5] = {20, 23, 20, 20, 21};
 	for (int i = 0; i < 5; ++i)
@@ -1911,11 +1913,20 @@ static void TestMapNames()
 		CHECK(m.general.size() == 1 && m.general[0].zh == L"m2" && m.homes.size() == 3);
 		CHECK(m.homes.size() == 3 && m.homes[0].names.empty() && m.homes[1].names.size() == 1 && m.homes[1].names[0].zh == L"m1");
 	}
+	CHECK(b.waterNames != nullptr);   // one table for each kind of waters
+	if (b.waterNames)
+	{
+		const SrvFeed::WaterNaming& w = *b.waterNames;
+		auto is = [](const SrvFeed::MapNaming& n, const wchar_t* kind) { return n.general.size() == 1 && n.general[0].en == kind && n.homes.size() == 3; };
+		CHECK(is(w.lakes, L"LAKE") && is(w.bays, L"BAY") && is(w.seas, L"SEA"));
+		CHECK(is(w.oceans, L"OCEAN") && is(w.north, L"OCEAN_NORTH") && is(w.south, L"OCEAN_SOUTH"));
+	}
 	const SrvFeed::Batch after = Drained();
-	CHECK(after.riverNames == nullptr && after.mountainNames == nullptr);   // handed over once
+	CHECK(after.riverNames == nullptr && after.mountainNames == nullptr && after.waterNames == nullptr);   // handed over once
 	Balanced("map-names");
 	g_riverRows.clear();
 	g_mountainRows.clear();
+	g_waterRows.clear();
 	g_context.map = nullptr;
 }
 
