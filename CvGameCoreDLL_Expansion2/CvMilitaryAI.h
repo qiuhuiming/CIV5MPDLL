@@ -255,6 +255,7 @@ public:
 	void GetNavalRecruits(std::vector<int>& viUnits) const;
 
 	// Emergency purchases
+	bool IsSurplusWarship(UnitTypes eUnit, const CvCity* pChoosing) const;
 	CvUnit* BuyEmergencyUnit(CvCity* pCity, DomainTypes eDomain, UnitAITypes eJob, UnitAITypes eSecondJob = NO_UNITAI, UnitAITypes eThirdJob = NO_UNITAI);
 	CvUnit* BuyEmergencyUnit(UnitTypes eType, CvCity* pCity);
 	CvUnit* BuyUnitForOperation(UnitAITypes eJob, CvCity* pCity);

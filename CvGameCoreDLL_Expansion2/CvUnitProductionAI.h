@@ -45,7 +45,7 @@ public:
 
 	// Recommend highest-weighted unit
 	UnitTypes RecommendUnit(UnitAITypes eUnitAIType = NO_UNITAI);
-	UnitTypes RecommendPurchase(DomainTypes eDomain, const UnitAITypes* aeJobs, int iNumJobs) const;
+	UnitTypes RecommendPurchase(DomainTypes eDomain, const UnitAITypes* aeJobs, int iNumJobs, bool bForOperation) const;
 
 	// Logging
 	void LogPossibleBuilds(UnitAITypes eUnitAIType = NO_UNITAI);

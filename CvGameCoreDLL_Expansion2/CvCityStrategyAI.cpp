@@ -1264,6 +1264,8 @@ void CvCityStrategyAI::ChooseProduction(bool bUseAsyncRandom, BuildingTypes eIgn
 #endif
 				if(CvLaborPower::IsWorker((UnitTypes)iUnitLoop) && !kPlayer.GetLaborPower()->WantsTraining(m_pCity, false))
 					iTempWeight = 0;
+				if(kPlayer.GetMilitaryAI()->IsSurplusWarship((UnitTypes)iUnitLoop, m_pCity))
+					iTempWeight = 0;
 
 				if(iTempWeight > 0 && bHeldBack)
 					aHeldBack.push_back(buildable);

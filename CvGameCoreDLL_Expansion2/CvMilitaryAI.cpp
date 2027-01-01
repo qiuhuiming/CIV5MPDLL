@@ -1642,6 +1642,49 @@ CvAIOperation* CvMilitaryAI::GetPureNavalAttackOperation(PlayerTypes eEnemy)
 	return NULL;
 }
 
+/// Whether this is a warship, and the player has or trains as many of them as it wants (ComputeRecommendedNavySize). Then no city chooses another
+/// one and no money goes into it, except for operations. What pChoosing, if any, has already begun to build is still wanted.
+bool CvMilitaryAI::IsSurplusWarship(UnitTypes eUnit, const CvCity* pChoosing) const
+{
+	const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+	if(!SP_SMART_WAR_AI_ON || !m_pPlayer->isMajorCiv() || m_pPlayer->isHuman() || !pkUnit || pkUnit->GetDomainType() != DOMAIN_SEA ||
+		(pkUnit->GetCombat() <= 0 && pkUnit->GetRangedCombat() <= 0) || (pChoosing && pChoosing->getUnitProduction(eUnit) > 0))
+		return false;
+	switch(pkUnit->GetDefaultUnitAIType())
+	{
+	case UNITAI_ATTACK_SEA:
+	case UNITAI_ASSAULT_SEA:
+	case UNITAI_ESCORT_SEA:
+		break;
+	case UNITAI_CARRIER_SEA:
+		if(MilitaryAIHelpers::IsTestStrategy_NeedAirCarriers(m_pPlayer))
+			return false;
+		break;
+	default:
+		return false;	// explorers and ships for nuclear missiles have other tasks
+	}
+
+	int iShips = 0;
+	int iLoop;
+	for(const CvUnit* pUnit = m_pPlayer->firstUnit(&iLoop); pUnit != NULL; pUnit = m_pPlayer->nextUnit(&iLoop))
+	{
+		if(pUnit->getDomainType() == DOMAIN_SEA && pUnit->IsCanAttack())	// as in UpdateBaseData
+			iShips++;
+	}
+	for(const CvCity* pCity = m_pPlayer->firstCity(&iLoop); pCity != NULL; pCity = m_pPlayer->nextCity(&iLoop))
+	{
+		if(pCity == pChoosing)
+			continue;
+		for(const OrderData* pOrder = pCity->headOrderQueueNode(); pOrder != NULL; pOrder = pCity->nextOrderQueueNode(pOrder))
+		{
+			const CvUnitEntry* pkOrder = pOrder->eOrderType == ORDER_TRAIN ? GC.getUnitInfo((UnitTypes)pOrder->iData1) : NULL;
+			if(pkOrder && pkOrder->GetDomainType() == DOMAIN_SEA && (pkOrder->GetCombat() > 0 || pkOrder->GetRangedCombat() > 0))
+				iShips++;
+		}
+	}
+	return iShips >= MilitaryAIHelpers::ComputeRecommendedNavySize(m_pPlayer);
+}
+
 /// Spend money to quickly add a unit of this domain to a city. It has to be good for one of the jobs, which come in the order of preference.
 /// With shares for the domain they decide between all these units
 CvUnit* CvMilitaryAI::BuyEmergencyUnit(CvCity* pCity, DomainTypes eDomain, UnitAITypes eJob, UnitAITypes eSecondJob, UnitAITypes eThirdJob)
@@ -1649,12 +1692,12 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(CvCity* pCity, DomainTypes eDomain, UnitA
 	const UnitAITypes aeJobs[] = {eJob, eSecondJob, eThirdJob};
 	CvUnitProductionAI* pUnitAI = pCity->GetCityStrategyAI()->GetUnitProductionAI();
 	if(CvUnitShares::IsUsed(*m_pPlayer, eDomain))
-		return BuyEmergencyUnit(pUnitAI->RecommendPurchase(eDomain, aeJobs, 3), pCity);
+		return BuyEmergencyUnit(pUnitAI->RecommendPurchase(eDomain, aeJobs, 3, false /*bForOperation*/), pCity);
 
 	for(int i = 0; i < 3; i++)
 	{
 		const UnitTypes eUnit = pUnitAI->RecommendUnit(aeJobs[i]);
-		CvUnit* pUnit = eUnit == NO_UNIT ? NULL : BuyEmergencyUnit(eUnit, pCity);
+		CvUnit* pUnit = eUnit == NO_UNIT || IsSurplusWarship(eUnit, NULL) ? NULL : BuyEmergencyUnit(eUnit, pCity);
 		if(pUnit)
 			return pUnit;
 	}
@@ -1668,7 +1711,7 @@ CvUnit* CvMilitaryAI::BuyUnitForOperation(UnitAITypes eJob, CvCity* pCity)
 	UnitTypes eUnit = pUnitAI->RecommendUnit(eJob);
 	const CvUnitEntry* pkUnit = eUnit == NO_UNIT ? NULL : GC.getUnitInfo(eUnit);
 	if(pkUnit && CvUnitShares::IsUsed(*m_pPlayer, (DomainTypes)pkUnit->GetDomainType()))
-		eUnit = pUnitAI->RecommendPurchase((DomainTypes)pkUnit->GetDomainType(), &eJob, 1);
+		eUnit = pUnitAI->RecommendPurchase((DomainTypes)pkUnit->GetDomainType(), &eJob, 1, true /*bForOperation*/);
 	return BuyEmergencyUnit(eUnit, pCity);
 }
 
