@@ -4,6 +4,7 @@
 #include "CvCity.h"
 #include "CvUnit.h"
 #include "CvUnitClasses.h"
+#include "CvUnitProductionAI.h"
 #include <algorithm>
 
 // include after all other headers
@@ -160,4 +161,65 @@ void CvUnitShares::Reweight(const CvCity& kCity, std::vector<Candidate>& aCandid
 {
 	if(!aCandidates.empty())
 		CvUnitShareRule::Reweight(s_aGroups, s_aiUniqueBonus, CountUnits(GET_PLAYER(kCity.getOwner()), &kCity), s_iRange, s_iFloor, aCandidates);
+}
+
+Candidate CvUnitShares::GetCandidate(const CvPlayer& kPlayer, UnitTypes eUnit, int iScore, bool bAsked)
+{
+	const Candidate c = {GetGroup(kPlayer, eUnit), bAsked, iScore, IsUnique(kPlayer, eUnit), GC.getUnitInfo(eUnit)->GetPower()};
+	return c;
+}
+
+bool CvUnitShares::IsUsed(const CvPlayer& kPlayer, DomainTypes eDomain)
+{
+	if(!SP_SMART_WAR_AI_ON || kPlayer.isHuman() || !kPlayer.isMajorCiv())
+		return false;
+	for(size_t i = 0; i < s_aGroups.size(); ++i)
+	{
+		if(s_aGroups[i].iDomain == eDomain && s_aGroups[i].iWeight >= 0)
+			return true;
+	}
+	return false;
+}
+
+bool CvUnitShares::IsHeldBack(const CvCity& kCity, UnitTypes eUnit)
+{
+	const int iGroup = GetGroup(GET_PLAYER(kCity.getOwner()), eUnit);
+	if(iGroup < 0 || s_aGroups[iGroup].iWeight < 0 || !IsUsed(GET_PLAYER(kCity.getOwner()), (DomainTypes)s_aGroups[iGroup].iDomain) ||
+		kCity.GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(eUnit) > 0)
+		return false;
+	for(int i = 0; i < GC.getNumFlavorTypes(); ++i)
+	{
+		if(GC.getUnitInfo(eUnit)->GetFlavorValue(i) > 0)
+			return true;
+	}
+	return false;	// the mod does not want computers to train it
+}
+
+UnitTypes CvUnitShares::Choose(const CvCity& kCity, const std::vector<UnitTypes>& aUnits)
+{
+	const CvPlayer& kPlayer = GET_PLAYER(kCity.getOwner());
+	std::vector<Candidate> aCandidates;
+	std::vector<UnitTypes> aeGrouped;
+	UnitTypes eBest = NO_UNIT;
+	int iBest = 0;
+	for(size_t i = 0; i < aUnits.size(); ++i)
+	{
+		const UnitTypes eUnit = aUnits[i];
+		const int iScore = kCity.GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(eUnit);
+		if(eBest == NO_UNIT || iScore > iBest)
+		{
+			eBest = eUnit;
+			iBest = iScore;
+		}
+		const Candidate c = GetCandidate(kPlayer, eUnit, iScore);
+		if(c.iGroup >= 0 && IsUsed(kPlayer, (DomainTypes)s_aGroups[c.iGroup].iDomain) && (iScore > 0 || IsHeldBack(kCity, eUnit)))
+		{
+			aCandidates.push_back(c);
+			aeGrouped.push_back(eUnit);
+		}
+	}
+	if(aCandidates.empty())
+		return eBest;
+	const int iFound = FindMostMissing(s_aGroups, s_aiUniqueBonus, CountUnits(kPlayer, NULL), aCandidates);
+	return iFound < 0 ? eBest : aeGrouped[iFound];
 }

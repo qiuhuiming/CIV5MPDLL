@@ -35,6 +35,19 @@ static long long Factor(const Group& g, int iUnits, int iAll)
 	return GetFactor(g, iUnits, k, 10, 250);
 }
 
+// What a purchase picks: the place in the list, or -1
+static int Most(const std::vector<Candidate>& a, std::vector<int> aiGroup, const std::vector<int>& aiUniqueBonus = {0, 0})
+{
+	aiGroup.resize(aTable.size(), 0);
+	Count k;
+	k.aiGroup = aiGroup;
+	k.aiDomain = {0, 0};
+	for(size_t i = 0; i < aTable.size(); ++i)
+		if(aTable[i].iDomain >= 0)
+			k.aiDomain[aTable[i].iDomain] += aiGroup[i];
+	return FindMostMissing(aTable, aiUniqueBonus, k, a);
+}
+
 int main()
 {
 	typedef std::vector<int> V;
@@ -181,5 +194,19 @@ int main()
 			assert(fWant == 0 ? r[i] == 0 : r[i] >= 1 && std::fabs(r[i] - fWant) <= 1.01 + 0.01 * fWant);
 		}
 	}
+
+	// Purchases: the kind that lacks most, whatever the scores are. 33 to 10 to 30
+	assert(Most({{FOOT, false, 900}, {SPEARS, false, 10}, {BOWS, false, 800}}, {10, 0, 10}) == 1);
+	assert(Most({{FOOT, false, 900}, {SPEARS, false, 10}, {BOWS, false, -5}}, {10, 9, 1}) == 2);
+	// Without units the highest weight, and of equal ones the first row of the table, also if it comes later here
+	assert(Most({{SPEARS, false, 10}, {FOOT, false, 1}, {BOWS, false, 800}}, {}) == 1);
+	assert(Most({{SUBMARINES, false, 10}, {SHIPS, false, 1}}, {}) == 1 && Most({{SUBMARINES, false, 10}, {SHIPS, false, 1}}, {0, 0, 0, 0, 0, 0, 3, 3}) == 1);
+	// Within a kind the score, and the power if no unit has a score
+	assert(Most({{FOOT, false, 5, false, 90}, {FOOT, false, 7, false, 10}, {FOOT, false, -1, false, 99}}, {}) == 1);
+	assert(Most({{FOOT, false, -5, false, 10}, {FOOT, false, -9, false, 90}, {FOOT, false, 0, false, 50}}, {}) == 1);
+	// The unique unit makes its kind lack more. A full kind and one without a weight are never picked
+	assert(Most({{FOOT, false, 1}, {BOWS, false, 1}}, {1, 0, 1}) == 0 && Most({{FOOT, false, 1}, {BOWS, false, 1, true}}, {1, 0, 1}, {5, 0}) == 1);
+	assert(Most({{MILITIA, false, 1}, {FOOT, false, 1}}, {50, 0, 0, 0, 30}) == 1 && Most({{MILITIA, false, 1}}, {1, 0, 0, 0, 9}) == -1);
+	assert(Most({{TANKS, false, 1}}, {9}) == -1 && Most({}, {}) == -1);
 	return 0;
 }

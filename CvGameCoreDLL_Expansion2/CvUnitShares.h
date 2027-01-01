@@ -20,6 +20,18 @@ namespace CvUnitShares
 	// Whether the player has so many units of this kind that it does not want another one. All that its cities train count too
 	bool IsFull(const CvPlayer& kPlayer, UnitTypes eUnit);
 
+	// Everything that the rule has to know about a unit that a city can train. iGroup is -1 if no row fits
+	CvUnitShareRule::Candidate GetCandidate(const CvPlayer& kPlayer, UnitTypes eUnit, int iScore, bool bAsked = false);
+
 	// New scores for what a city can train next. Its own order does not count: the choice replaces it
 	void Reweight(const CvCity& kCity, std::vector<CvUnitShareRule::Candidate>& aCandidates);
+
+	// Whether purchases in this domain follow the shares. Only with the new war AI
+	bool IsUsed(const CvPlayer& kPlayer, DomainTypes eDomain);
+
+	// Whether the strategies alone keep a city from training this unit: it has flavors, but the sum of its scores is not above 0
+	bool IsHeldBack(const CvCity& kCity, UnitTypes eUnit);
+
+	// Which of these units of one domain the player needs most. Without shares for them the one that the city likes most, or NO_UNIT if there is none
+	UnitTypes Choose(const CvCity& kCity, const std::vector<UnitTypes>& aUnits);
 }

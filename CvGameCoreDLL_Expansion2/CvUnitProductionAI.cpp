@@ -291,6 +291,25 @@ UnitTypes CvUnitProductionAI::RecommendUnit(UnitAITypes eUnitAIType)
 	}
 }
 
+/// Which unit to buy now: one of this domain that is good for one of the jobs, and that the player needs most by its shares (CvUnitShares)
+UnitTypes CvUnitProductionAI::RecommendPurchase(DomainTypes eDomain, const UnitAITypes* aeJobs, int iNumJobs) const
+{
+	const CvPlayerAI& kPlayer = GET_PLAYER(m_pCity->getOwner());
+	std::vector<UnitTypes> aUnits;
+	for(int i = 0; i < GC.GetGameUnits()->GetNumUnits(); i++)
+	{
+		const UnitTypes eUnit = (UnitTypes)i;
+		const CvUnitEntry* pkUnit = GC.getUnitInfo(eUnit);
+		bool bFits = false;
+		for(int iJob = 0; pkUnit && pkUnit->GetDomainType() == eDomain && iJob < iNumJobs; iJob++)
+			bFits = bFits || (aeJobs[iJob] != NO_UNITAI && pkUnit->GetUnitAIType(aeJobs[iJob]));
+		if(bFits && !CvUnitShares::IsFull(kPlayer, eUnit) &&
+			(m_pCity->IsCanPurchase(true, true, eUnit, NO_BUILDING, NO_PROJECT, YIELD_GOLD) || m_pCity->IsCanPurchase(true, true, eUnit, NO_BUILDING, NO_PROJECT, YIELD_FAITH)))
+			aUnits.push_back(eUnit);
+	}
+	return CvUnitShares::Choose(*m_pCity, aUnits);
+}
+
 /// Log all potential builds
 void CvUnitProductionAI::LogPossibleBuilds(UnitAITypes eUnitAIType)
 {

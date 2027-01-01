@@ -385,6 +385,8 @@ INSERT INTO Defines(Name, Value) VALUES('SP_ARMY_SHIPS', 2);
 -- So a weight says what to train first. It is no promise and forbids nothing. The hard maximum does: the computer neither trains nor buys more
 -- units of this group. Upgrades, gifts and captured units are always allowed. For both count the units that the player has and those that its
 -- other cities train.
+-- With the new war AI (SP_SMART_WAR_AI) purchases follow the shares too. When the computer buys a unit for a job, such as the defense of a city, it
+-- takes one of the group that lacks most compared with its share, out of all units that are good for the job.
 --   Only the proportion of the weights counts: 10, 10 and 5 do the same as 40, 40 and 20. Both mean 40, 40 and 20 percent.
 --   Only a limit, for example for tanks: fill HardMaxPercent and leave Weight empty.
 --   A weight alone does nothing. Two groups or more need one, because a city compares them with each other.

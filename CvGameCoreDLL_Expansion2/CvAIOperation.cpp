@@ -1176,7 +1176,7 @@ bool CvAIOperation::BuyFinalUnit()
 		CvMultiUnitFormationInfo* thisFormation = GC.getMultiUnitFormationInfo(pArmy->GetFormationIndex());
 		const CvFormationSlotEntry& thisSlotEntry = thisFormation->getFormationSlotEntry(thisSlot.m_iSlotID);
 
-		CvUnit* pUnit = GET_PLAYER(m_eOwner).GetMilitaryAI()->BuyEmergencyUnit((UnitAITypes)thisSlotEntry.m_primaryUnitType, pCity);
+		CvUnit* pUnit = GET_PLAYER(m_eOwner).GetMilitaryAI()->BuyUnitForOperation((UnitAITypes)thisSlotEntry.m_primaryUnitType, pCity);
 		if(pUnit != NULL)
 		{
 			pArmy->AddUnit(pUnit->GetID(), thisSlot.m_iSlotID);

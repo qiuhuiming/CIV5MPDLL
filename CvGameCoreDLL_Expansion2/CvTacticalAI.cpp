@@ -6390,16 +6390,12 @@ void CvTacticalAI::PlotEmergencyPurchases()
 
 			if (bBuyLandUnit)
 			{
-				pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(UNITAI_CITY_BOMBARD, pCity);
-				if(!pUnit)
-				{
-					pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(UNITAI_RANGED, pCity);
-				}
+				m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(pCity, DOMAIN_LAND, UNITAI_CITY_BOMBARD, UNITAI_RANGED);
 			}
 
 			if (bBuyNavalUnit)
 			{
-				pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(UNITAI_ASSAULT_SEA, pCity);
+				pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(pCity, DOMAIN_SEA, UNITAI_ASSAULT_SEA);
 				if (pUnit)
 				{
 					// Bought one, don't need to buy melee naval later
@@ -6408,11 +6404,7 @@ void CvTacticalAI::PlotEmergencyPurchases()
 			}
 
 			// Always can try to buy air units
-			pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(UNITAI_ATTACK_AIR, pCity);
-			if (!pUnit)
-			{
-				pUnit = m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(UNITAI_DEFENSE_AIR, pCity);
-			}
+			m_pPlayer->GetMilitaryAI()->BuyEmergencyUnit(pCity, DOMAIN_AIR, UNITAI_ATTACK_AIR, UNITAI_DEFENSE_AIR);
 
 			// Melee naval if didn't buy Ranged naval, (or not)
 			//if (bBuyNavalUnit)

@@ -29,6 +29,7 @@ namespace CvUnitShareRule
 		bool bAsked;	// an operation or an army asks for this type
 		int iScore;
 		bool bUnique;	// the civilization's own unique unit
+		int iPower;		// decides between units of a group that have no score
 	};
 
 	// Sums over one domain
@@ -50,21 +51,26 @@ namespace CvUnitShareRule
 		return g.iHardMax == 0 || (g.iHardMax > 0 && iArmy > 0 && kCount.aiGroup[iGroup] * (long long)100 >= g.iHardMax * iArmy);
 	}
 
+	// How much a group has too little, or too much if it is below 0. Only for comparing groups of one domain with each other
+	inline long long GetMissing(const Group& g, int iUnits, const Compared& kAll)
+	{
+		return g.iWeight * (kAll.iUnits > 0 ? kAll.iUnits : 1) - iUnits * kAll.iWeights;
+	}
+
 	// What the score of a group is multiplied with: ONE if its part of the units is its part of the weights, more if it has less, less if it has more.
 	// The difference is measured against all weights of the table. If the group has iRange percent of them too much, it gets iFloor
 	inline long long GetFactor(const Group& g, int iUnits, const Compared& kAll, int iRange, int iFloor)
 	{
 		const long long iAll = kAll.iUnits > 0 ? kAll.iUnits : 1;
 		const long long iTable = kAll.iTable > 0 ? kAll.iTable : 1;
-		const long long iMissing = g.iWeight * iAll - iUnits * kAll.iWeights;
+		const long long iMissing = GetMissing(g, iUnits, kAll);
 		const long long iFactor = ONE + iMissing * (iMissing > 0 ? ONE : ONE - iFloor) * 100 / (iAll * iTable * iRange);
 		return iFactor > iFloor ? iFactor : iFloor;
 	}
 
-	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain.
-	// aiUniqueBonus is by domain
-	inline void Reweight(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, int iRange, int iFloor,
-		std::vector<Candidate>& aCandidates)
+	// The sums of each domain for what a city can train. Adds the bonus for unique units, which is by domain, to the weights
+	inline std::vector<Compared> Compare(std::vector<Group>& aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount,
+		const std::vector<Candidate>& aCandidates)
 	{
 		const Compared kNone = {0, 0, 0, 0, 0};
 		std::vector<Compared> aCompared(kCount.aiDomain.size(), kNone);
@@ -98,7 +104,14 @@ namespace CvUnitShareRule
 			aCompared[g.iDomain].iWeights += g.iWeight;
 			aCompared[g.iDomain].iUnits += kCount.aiGroup[iGroup];
 		}
+		return aCompared;
+	}
 
+	// Gives everything that a city can train its new score. Candidates have a score above 0 and a group with a valid domain
+	inline void Reweight(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, int iRange, int iFloor,
+		std::vector<Candidate>& aCandidates)
+	{
+		std::vector<Compared> aCompared = Compare(aGroups, aiUniqueBonus, kCount, aCandidates);
 		std::vector<long long> aiNew(aCandidates.size());
 		for(size_t i = 0; i < aCandidates.size(); ++i)
 		{
@@ -132,5 +145,36 @@ namespace CvUnitShareRule
 				aiNew[i] / iPart * kAll.iBest / (kAll.iBestNew / iPart);
 			c.iScore = iScore < 1 ? 1 : iScore > INT_MAX / 100 ? INT_MAX / 100 : (int)iScore;
 		}
+	}
+
+	// Within a group the score decides, and the power if there is none
+	inline bool IsBetter(const Candidate& a, const Candidate& b)
+	{
+		const int iScoreA = a.iScore > 0 ? a.iScore : 0, iScoreB = b.iScore > 0 ? b.iScore : 0;
+		return iScoreA != iScoreB ? iScoreA > iScoreB : iScoreA == 0 && a.iPower > b.iPower;
+	}
+
+	// The best unit of the group that has the least compared with its share, or -1 if no candidate has a weight. All candidates are of one domain.
+	// Of groups that lack the same the first one of the table counts
+	inline int FindMostMissing(std::vector<Group> aGroups, const std::vector<int>& aiUniqueBonus, const Count& kCount, const std::vector<Candidate>& aCandidates)
+	{
+		const std::vector<Compared> aCompared = Compare(aGroups, aiUniqueBonus, kCount, aCandidates);
+		int iFound = -1;
+		long long iMost = 0;
+		for(size_t i = 0; i < aCandidates.size(); ++i)
+		{
+			const int iGroup = aCandidates[i].iGroup;
+			const Group& g = aGroups[iGroup];
+			if(g.iWeight < 0 || IsFull(aGroups, iGroup, kCount))
+				continue;
+			const long long iMissing = GetMissing(g, kCount.aiGroup[iGroup], aCompared[g.iDomain]);
+			const int iOld = iFound < 0 ? iGroup : aCandidates[iFound].iGroup;
+			if(iFound < 0 || (iGroup == iOld ? IsBetter(aCandidates[i], aCandidates[iFound]) : iMissing != iMost ? iMissing > iMost : iGroup < iOld))
+			{
+				iFound = (int)i;
+				iMost = iMissing;
+			}
+		}
+		return iFound;
 	}
 }

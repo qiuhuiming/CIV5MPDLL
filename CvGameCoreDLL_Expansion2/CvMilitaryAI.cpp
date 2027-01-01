@@ -1180,7 +1180,7 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 			if(quality <= best)
 				continue;
 			// A higher-XP city may have no legal recruit. Rank only bases that can deliver.
-			int weight = 0;
+			std::vector<UnitTypes> types;
 			for(int i = 0; i < GC.getNumUnitInfos(); ++i)
 			{
 				const UnitTypes type = (UnitTypes)i;
@@ -1194,19 +1194,19 @@ void CvMilitaryAI::RebuildSPArmy(const SPMilitaryPlan& plan)
 					continue;
 				if(SPBuildRole(*info) != role || CvUnitShares::IsFull(*m_pPlayer, type))
 					continue;
-				const int score = city->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type);
-				if(score <= weight || !city->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD))
+				if((city->GetCityStrategyAI()->GetUnitProductionAI()->GetWeight(type) <= 0 && !CvUnitShares::IsHeldBack(*city, type)) ||
+					!city->IsCanPurchase(true, true, type, NO_BUILDING, NO_PROJECT, YIELD_GOLD) ||
+					!Budget::Affordable(gold, plan.income, city->GetPurchaseCost(type)))
 					continue;
-				const int cost = city->GetPurchaseCost(type);
-				if(!Budget::Affordable(gold, plan.income, cost))
-					continue;
-				best = quality;
-				base = city;
-				cityID = city->GetID();
-				weight = score;
-				choice = type;
-				price = cost;
+				types.push_back(type);
 			}
+			if(types.empty())
+				continue;
+			best = quality;
+			base = city;
+			cityID = city->GetID();
+			choice = CvUnitShares::Choose(*city, types);
+			price = city->GetPurchaseCost(choice);
 		}
 		if(base && m_pPlayer->GetEconomicAI()->CanWithdrawMoneyForPurchase(
 			PURCHASE_TYPE_UNIT, price, GC.getAI_GOLD_PRIORITY_UNIT()))
@@ -1642,8 +1642,38 @@ CvAIOperation* CvMilitaryAI::GetPureNavalAttackOperation(PlayerTypes eEnemy)
 	return NULL;
 }
 
-/// Spend money to quickly add a unit to a city
-CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
+/// Spend money to quickly add a unit of this domain to a city. It has to be good for one of the jobs, which come in the order of preference.
+/// With shares for the domain they decide between all these units
+CvUnit* CvMilitaryAI::BuyEmergencyUnit(CvCity* pCity, DomainTypes eDomain, UnitAITypes eJob, UnitAITypes eSecondJob, UnitAITypes eThirdJob)
+{
+	const UnitAITypes aeJobs[] = {eJob, eSecondJob, eThirdJob};
+	CvUnitProductionAI* pUnitAI = pCity->GetCityStrategyAI()->GetUnitProductionAI();
+	if(CvUnitShares::IsUsed(*m_pPlayer, eDomain))
+		return BuyEmergencyUnit(pUnitAI->RecommendPurchase(eDomain, aeJobs, 3), pCity);
+
+	for(int i = 0; i < 3; i++)
+	{
+		const UnitTypes eUnit = pUnitAI->RecommendUnit(aeJobs[i]);
+		CvUnit* pUnit = eUnit == NO_UNIT ? NULL : BuyEmergencyUnit(eUnit, pCity);
+		if(pUnit)
+			return pUnit;
+	}
+	return NULL;
+}
+
+/// Spend money on the last unit of an operation. It has to be good for the job, and the shares decide between such units
+CvUnit* CvMilitaryAI::BuyUnitForOperation(UnitAITypes eJob, CvCity* pCity)
+{
+	CvUnitProductionAI* pUnitAI = pCity->GetCityStrategyAI()->GetUnitProductionAI();
+	UnitTypes eUnit = pUnitAI->RecommendUnit(eJob);
+	const CvUnitEntry* pkUnit = eUnit == NO_UNIT ? NULL : GC.getUnitInfo(eUnit);
+	if(pkUnit && CvUnitShares::IsUsed(*m_pPlayer, (DomainTypes)pkUnit->GetDomainType()))
+		eUnit = pUnitAI->RecommendPurchase((DomainTypes)pkUnit->GetDomainType(), &eJob, 1);
+	return BuyEmergencyUnit(eUnit, pCity);
+}
+
+/// Spend money to quickly add this unit to a city
+CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitTypes eType, CvCity* pCity)
 {
 	const bool bSmartWar = SP_SMART_WAR_AI_ON && m_pPlayer->isMajorCiv() && !m_pPlayer->isHuman();
 	bool bIsVenice = m_pPlayer->GetPlayerTraits()->IsNoAnnexing();
@@ -1654,8 +1684,6 @@ CvUnit* CvMilitaryAI::BuyEmergencyUnit(UnitAITypes eUnitType, CvCity* pCity)
 		return NULL;
 	}
 
-	// Get best unit with this AI type
-	UnitTypes eType = pCity->GetCityStrategyAI()->GetUnitProductionAI()->RecommendUnit(eUnitType);
 	if(eType != NO_UNIT)
 	{
 		// Can we buy the primary unit type at the start city?
@@ -6125,8 +6153,6 @@ void CvMilitaryAI::MakeOffensivePurchases()
 {
 	AI_PERF_FORMAT("Military-AI-perf.csv", ("MakeOffensivePurchases, Turn %03d, %s", GC.getGame().getElapsedGameTurns(), m_pPlayer->getCivilizationShortDescription()) );
 
-	CvUnit *pUnit;
-
 	if (m_pPlayer->isMinorCiv())
 	{
 		return;
@@ -6172,33 +6198,17 @@ void CvMilitaryAI::MakeOffensivePurchases()
 
 				if (bNeedNaval)
 				{
-					pUnit = BuyEmergencyUnit(UNITAI_ASSAULT_SEA, pCity);
-					if (!pUnit)
-					{
-						pUnit = BuyEmergencyUnit(UNITAI_ATTACK_SEA, pCity);
-					}
+					BuyEmergencyUnit(pCity, DOMAIN_SEA, UNITAI_ASSAULT_SEA, UNITAI_ATTACK_SEA);
 				}
 				else
 				{
 					if (m_iNumMeleeLandUnits <= m_iNumRangedLandUnits)
 					{
-						pUnit = BuyEmergencyUnit(UNITAI_FAST_ATTACK, pCity);
-						if (!pUnit)
-						{
-							pUnit = BuyEmergencyUnit(UNITAI_ATTACK, pCity);
-							if (!pUnit)
-							{
-								pUnit = BuyEmergencyUnit(UNITAI_DEFENSE, pCity);
-							}
-						}
+						BuyEmergencyUnit(pCity, DOMAIN_LAND, UNITAI_FAST_ATTACK, UNITAI_ATTACK, UNITAI_DEFENSE);
 					}
 					else
 					{
-						pUnit = BuyEmergencyUnit(UNITAI_CITY_BOMBARD, pCity);
-						if (!pUnit)
-						{
-							pUnit = BuyEmergencyUnit(UNITAI_RANGED, pCity);
-						}
+						BuyEmergencyUnit(pCity, DOMAIN_LAND, UNITAI_CITY_BOMBARD, UNITAI_RANGED);
 					}
 				}
 			}
