@@ -166,7 +166,7 @@ struct TextRenderer::Impl
 	ComPtr<ID3D11PixelShader> ps;
 	ComPtr<ID3D11InputLayout> layout;
 	ComPtr<ID3D11RasterizerState> raster;
-	ComPtr<ID3D11BlendState> blend;
+	ComPtr<ID3D11BlendState> blend, layerBlend;
 	ComPtr<ID3D11SamplerState> sampler;
 	ComPtr<ID3D11ShaderResourceView> atlas;
 	ComPtr<ID3D11Buffer> vb;
@@ -201,6 +201,9 @@ struct TextRenderer::Impl
 		rt.DestBlendAlpha = D3D11_BLEND_ONE;
 		rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;  // compositor needs original alpha
 		C5R_TRY(Check(dev->CreateBlendState(&b, &blend), "CreateBlendState"));
+		rt.SrcBlendAlpha = D3D11_BLEND_ONE;   // a transparent layer needs the coverage of the letters
+		rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+		C5R_TRY(Check(dev->CreateBlendState(&b, &layerBlend), "CreateBlendState (layer)"));
 		D3D11_SAMPLER_DESC s = {};
 		s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -291,7 +294,7 @@ struct TextRenderer::Impl
 		return Status::Ok();
 	}
 
-	void paint(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, UINT w, UINT h, UINT count)
+	void paint(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target, UINT w, UINT h, UINT count, bool layer)
 	{
 		// Preserve the scene's bindings, including water texture and sampler slot zero.
 		ComPtr<ID3D11RenderTargetView> oldTarget;
@@ -329,7 +332,7 @@ struct TextRenderer::Impl
 		const D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
 		const UINT stride = sizeof(Vertex), offset = 0;
 		ctx->OMSetRenderTargets(1, &target, nullptr);  // screen overlay, no depth test or write
-		ctx->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
+		ctx->OMSetBlendState((layer ? layerBlend : blend).Get(), nullptr, 0xffffffff);
 		ctx->RSSetState(raster.Get());
 		ctx->RSSetViewports(1, &vp);
 		ctx->IASetInputLayout(layout.Get());
@@ -366,7 +369,7 @@ TextRenderer::~TextRenderer() = default;
 void TextRenderer::reset() { m_impl.reset(); }
 
 Status TextRenderer::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, unsigned width, unsigned height,
-                          const std::vector<Glyph>& glyphs)
+                          const std::vector<Glyph>& glyphs, bool layer)
 {
 	if(glyphs.empty())
 		return Status::Ok();
@@ -382,7 +385,7 @@ Status TextRenderer::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
 		m_impl = std::move(impl);
 	}
 	C5R_TRY(m_impl->upload(ctx, width, height, glyphs));
-	m_impl->paint(ctx, rtv, width, height, (UINT)glyphs.size() * 6);
+	m_impl->paint(ctx, rtv, width, height, (UINT)glyphs.size() * 6, layer);
 	return Status::Ok();
 }
 

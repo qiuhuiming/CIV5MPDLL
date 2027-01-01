@@ -356,6 +356,27 @@ struct Target
 		ctx->ClearRenderTargetView(rtv, c);
 		ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, depthValue, 0);
 	}
+	// The fog overlay's case: a transparent target. True when letters are drawn with their coverage in the alpha
+	// (premultiplied) and every other pixel stays transparent.
+	bool layered()
+	{
+		ctx->CopyResource(staging, colour);
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		if(FAILED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+			return false;
+		uint32_t solid = 0, clear = 0;
+		bool ok = true;
+		for(uint32_t y = 0; y < h; ++y)
+			for(uint32_t x = 0; x < w; ++x)
+			{
+				const uint8_t* p = (const uint8_t*)m.pData + (size_t)y * m.RowPitch + x * 4;
+				solid += p[3] > 200;
+				clear += p[3] == 0;
+				ok = ok && p[0] <= p[3] + 1 && p[1] <= p[3] + 1 && p[2] <= p[3] + 1;
+			}
+		ctx->Unmap(staging, 0);
+		return ok && solid > 20 && clear > w * h / 2;
+	}
 	// pixels that are not the clear colour; alphaOk: every pixel's alpha is still 255
 	uint32_t lit(bool* alphaOk)
 	{
@@ -666,6 +687,15 @@ static void TestModule()
 	t.clear(1.0f);
 	m->drawLabels(t.ctx, f);
 	CHECK(t.lit(nullptr) > 20);
+	const float transparent[4] = {};
+	t.ctx->ClearRenderTargetView(t.rtv, transparent);
+	f.layer = true;
+	m->drawLabels(t.ctx, f);
+	CHECK(t.layered());
+	f.layer = false;
+	t.ctx->ClearRenderTargetView(t.rtv, transparent);
+	m->drawLabels(t.ctx, f);
+	CHECK(!t.layered());   // the scene's blend keeps the target's alpha: unusable in a layer
 	t.clear(1.0f);
 	for(auto& r : records) r.riverEdges = 0;
 	f.plotKey++;

@@ -1569,16 +1569,18 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		m_drawMidTicks = pt->t[vppacing::kStDraw] - m_drawHeadTicks - m_raRecordTicks;   // ticket 0753: the end's recording is the end's
 	if(m_forest && !midListed)
 		m_forest->drawStage(ctx, rtv, dsv, w, h, f.cam, *m_r, cam, op, m_fow.terrainInputs().fowAnim);
-	// Cartographic text stays above tree canopies. Both the inline and recorded
-	// middle passes have finished here. The cities and units still draw on top.
-	if(m_extras && m_extras->labelsOn())
-		extrasDraw(ctx, rtv, dsv, w, h, f, true);
 	vppacing::PassMark(vppacing::kStModels, &Qpc);   // ticket 0688
 	// epic 0561, ticket 4875: the cities and landmarks the compositor dropped, after the trees and before the units (stock's
 	// world pass B: Forest 0x80, then City, then Unit; arrows-and-movement-path.md 1.7), with the server's own fog (PS t7,
 	// t8); failures are counted and LOUD by the module, the frame stands
 	if(m_models)
 		m_models->drawScene(ctx, rtv, dsv, w, h, modelsFrameTextures());
+	// Cartographic text stays above tree canopies and models. By default the game draws the resources, improvements, cities
+	// and units itself, over this scene's colour: then the text goes into the fog overlay, which the composite draws over
+	// them and under the interface. drawEnd adds the clouds to that layer later, so they still cover the text. Without an
+	// overlay the text is above the server's own models only.
+	if(m_extras && m_extras->labelsOn())
+		extrasDraw(ctx, fogOverlay ? fogOverlay : rtv, dsv, w, h, f, true, fogOverlay != nullptr);
 	// epic 0375, issue 4454: the units' scene pass after the water and the ice, before the cloud planes (stock draws models
 	// before them, fog-of-war.md 5.4; unit-server-scene.md 7), into the sink's colour and depth; failures are counted and
 	// LOUD by the unit scene, the frame stands
@@ -4029,7 +4031,7 @@ void Scene::configureExtras(const Sp64Opt::Options& o, bool fogConfigured)
 }
 
 void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-                       const SceneFrame& f, bool labels)
+                       const SceneFrame& f, bool labels, bool layer)
 {
 	if(!m_extras)
 		return;
@@ -4058,6 +4060,7 @@ void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID
 		ef.fowGeneration = m_fow.fogGeneration();
 	}
 	ef.frameId = f.frameId;
+	ef.layer = layer;
 	if(labels)
 	{
 		size_t count = 0;

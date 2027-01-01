@@ -86,7 +86,7 @@ public:
 		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, now, m_glyphs);
 		if(m_glyphs.empty())
 			return;
-		const auto status = m_text.draw(ctx, f.rtv, f.width, f.height, m_glyphs);
+		const auto status = m_text.draw(ctx, f.rtv, f.width, f.height, m_glyphs, f.layer);
 		if(!status.ok())
 		{
 			Forward(this, ("extras: RiverNames: off for this session: " + status.str()).c_str());

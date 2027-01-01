@@ -11,7 +11,8 @@
 //   onBatch(batch)                     every drained feed batch, after the fog scene took it
 //   draw(ctx, frame)                   once per frame at the extras' place: after the terrain, the water, the ice and the
 //                                      ranged-attack arc, before the trees, the cities and the units
-//   drawLabels(ctx, frame)             after the trees, before cities and units, on the immediate context
+//   drawLabels(ctx, frame)             after the trees and the server's own models, before its units and the clouds, on the
+//                                      immediate context; into the fog overlay when the composite takes one (frame.layer)
 //   totalsLine                         the shutdown summary
 // Display only: an extra reads the feed and the scene's own state; it never calls the DLL (no DLL header is on the render
 // units' include path) and writes only its own draw into the scene's colour target.
@@ -51,6 +52,9 @@ struct ExtrasFrame
 	uint32_t fowW = 0, fowH = 0, fowGeneration = 0;
 	const SrvFeed::PlotRecord* plots = nullptr;   // fowW x fowH, valid only during this call
 	uint32_t plotKey = 0;                         // fog scene table read count
+	// drawLabels: rtv is a transparent layer (premultiplied alpha, no depth) that the composite draws over the game's own
+	// models, not the scene's colour. The game draws resources, improvements, cities and units after the server's picture.
+	bool layer = false;
 	int64_t frameId = 0;
 };
 

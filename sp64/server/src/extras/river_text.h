@@ -29,7 +29,7 @@ public:
 
 	void reset();
 	c5r::Status draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, unsigned width, unsigned height,
-	                 const std::vector<Glyph>& glyphs);
+	                 const std::vector<Glyph>& glyphs, bool layer = false);   // layer: see ExtrasFrame::layer
 
 private:
 	struct Impl;
