@@ -1569,6 +1569,10 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		m_drawMidTicks = pt->t[vppacing::kStDraw] - m_drawHeadTicks - m_raRecordTicks;   // ticket 0753: the end's recording is the end's
 	if(m_forest && !midListed)
 		m_forest->drawStage(ctx, rtv, dsv, w, h, f.cam, *m_r, cam, op, m_fow.terrainInputs().fowAnim);
+	// Cartographic text stays above tree canopies. Both the inline and recorded
+	// middle passes have finished here. The cities and units still draw on top.
+	if(m_extras && m_extras->labelsOn())
+		extrasDraw(ctx, rtv, dsv, w, h, f, true);
 	vppacing::PassMark(vppacing::kStModels, &Qpc);   // ticket 0688
 	// epic 0561, ticket 4875: the cities and landmarks the compositor dropped, after the trees and before the units (stock's
 	// world pass B: Forest 0x80, then City, then Unit; arrows-and-movement-path.md 1.7), with the server's own fog (PS t7,
@@ -4025,7 +4029,7 @@ void Scene::configureExtras(const Sp64Opt::Options& o, bool fogConfigured)
 }
 
 void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-                       const SceneFrame& f)
+                       const SceneFrame& f, bool labels)
 {
 	if(!m_extras)
 		return;
@@ -4054,7 +4058,15 @@ void Scene::extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID
 		ef.fowGeneration = m_fow.fogGeneration();
 	}
 	ef.frameId = f.frameId;
-	m_extras->draw(ctx, ef);
+	if(labels)
+	{
+		size_t count = 0;
+		ef.plots = m_fow.plotTable(count, ef.plotKey);
+		if(ef.plots && count == size_t(ef.fowW) * ef.fowH)
+			m_extras->drawLabels(ctx, ef);
+	}
+	else
+		m_extras->draw(ctx, ef);
 }
 
 }  // namespace srvrender
@@ -4069,7 +4081,7 @@ std::unique_ptr<SceneExtras> MakeSceneExtras() { return g_extrasFactory ? g_extr
 // mc-red 2026-11-22: the ids Extras::configure (srv_extras.cpp) reads; a new scene extra is added here too
 bool SceneExtrasWanted(const Sp64Opt::Options& o)
 {
-	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline};
+	static const Sp64Opt::Id kIds[] = {Sp64Opt::kVisibleAreaOutline, Sp64Opt::kRiverNames};
 	for(Sp64Opt::Id id : kIds)
 		if(Sp64Opt::Extra(o, id).on)
 			return true;

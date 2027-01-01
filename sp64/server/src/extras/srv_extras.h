@@ -11,6 +11,7 @@
 //   onBatch(batch)                     every drained feed batch, after the fog scene took it
 //   draw(ctx, frame)                   once per frame at the extras' place: after the terrain, the water, the ice and the
 //                                      ranged-attack arc, before the trees, the cities and the units
+//   drawLabels(ctx, frame)             after the trees, before cities and units, on the immediate context
 //   totalsLine                         the shutdown summary
 // Display only: an extra reads the feed and the scene's own state; it never calls the DLL (no DLL header is on the render
 // units' include path) and writes only its own draw into the scene's colour target.
@@ -48,6 +49,8 @@ struct ExtrasFrame
 	// the fog of war (FowScene): the active team's per-plot states, null while the fog is not running
 	const c5r::fow::PlotState* fowStates = nullptr;
 	uint32_t fowW = 0, fowH = 0, fowGeneration = 0;
+	const SrvFeed::PlotRecord* plots = nullptr;   // fowW x fowH, valid only during this call
+	uint32_t plotKey = 0;                         // fog scene table read count
 	int64_t frameId = 0;
 };
 
@@ -65,6 +68,8 @@ public:
 	virtual void releaseDevice() = 0;
 	virtual void onBatch(const SrvFeed::Batch& b) = 0;
 	virtual void draw(ID3D11DeviceContext* ctx, const ExtrasFrame& f) = 0;
+	virtual bool labelsOn() const = 0;
+	virtual void drawLabels(ID3D11DeviceContext* ctx, const ExtrasFrame& f) = 0;
 	virtual void totalsLine(char* out, size_t n) const = 0;
 };
 
@@ -72,7 +77,7 @@ typedef std::unique_ptr<SceneExtras> (*SceneExtrasFactory)();
 void RegisterSceneExtrasFactory(SceneExtrasFactory f);   // srv_render_scene.cpp (always linked with the scene)
 std::unique_ptr<SceneExtras> MakeSceneExtras();          // null without server/src/extras/
 // Whether an extra this module draws is in effect (Sp64Opt::Extra of each id Extras::configure reads; today
-// VisibleAreaOutline). The scene makes the module only then. The unit extras (server/src/extras/units/) and FixRoadLayout
+// VisibleAreaOutline and RiverNames). The scene makes the module only then. The unit extras (server/src/extras/units/) and FixRoadLayout
 // (SceneRoads below) are not counted: their modules decide for themselves. Defined in srv_render_scene.cpp beside the
 // registry, so a program without this folder has it; a new scene extra adds its id there (mc-red, 2026-11-22).
 bool SceneExtrasWanted(const Sp64Opt::Options& o);

@@ -5,6 +5,22 @@
 这是 SP 版 64 位补丁的源码树，从 `x64-build-src` 分支的 `64bit/`（VP64 工具链）分离出来，
 去掉 VP 专属的文档、研究与发布流程，后续在这里继续去 VP 化。
 
+## 沿河显示地名（试验）
+
+用仓库根目录的 `build_sp64.cmd` 构建并部署新版补丁，正常启用 64 位渲染。退出游戏后，在文档目录 `My Games\Sid Meier's Civilization 5\SP64Options.ini` 的 `[Extras]` 段修改以下两项，去掉行首注释符，避免重复键。旧配置缺少 `RiverNames` 时可直接添加。
+
+```ini
+[Extras]
+EnableVisualAdditions = 1
+RiverNames = 1
+```
+
+`RiverNames` 取 `0` 关闭（默认），`1` 中文，`2` 英文。中文需要系统字体支持。`EnableVisualAdditions` 也会启用其他已勾选的视觉选项。重启游戏后，找一段两岸都已探索的长河，在中等缩放下查看。可搜索渲染日志中的 `RiverNames: first draw` 或 `RiverNames: off`。
+
+河名取自内置的 116 组中英名称，超出后使用编号。同一份河网得到相同名称，河道改动后名称可能变化。渲染端按六边形边缘连接河段，用长路径估计干流，再将河岸平滑投影到屏幕上。短于四条边、两岸未完全探索或无法完整排字的河段不标注。名称只用于显示，不修改存档、地图数据或联机状态。
+
+[河网与排字测试](server/tests/river_names/README.md)
+
 ## 结构
 
 | 目录 | 内容 |

@@ -6,6 +6,7 @@
 #include "srv_extra_roads.h"
 #include "srv_extra_visible_outline.h"
 #include "sp64_options.h"
+#include "river_layout.h"
 
 namespace srvextras {
 
@@ -29,13 +30,24 @@ public:
 		// the ids read here are the list of srvextras::SceneExtrasWanted (srv_render_scene.cpp): keep the two in step
 		const Sp64Opt::ExtraState s = Sp64Opt::Extra(o, Sp64Opt::kVisibleAreaOutline);
 		m_outline.configure(s.on, nullptr, fogConfigured);
+		m_names = Sp64Opt::Extra(o, Sp64Opt::kRiverNames).value;
+		if(m_names && !fogConfigured)
+		{
+			Forward(this, "extras: RiverNames: off, requires the fog of war plot table (render_fow=1)");
+			m_names = 0;
+		}
 	}
 
-	bool anyOn() const override { return m_outline.on(); }
+	bool labelsOn() const override { return m_names != 0; }
+	bool anyOn() const override { return m_outline.on() || labelsOn(); }
 
 	c5r::Status initDevice(ID3D11Device* dev) override { return m_outline.initDevice(dev); }
 
-	void releaseDevice() override { m_outline.releaseDevice(); }
+	void releaseDevice() override
+	{
+		m_outline.releaseDevice();
+		m_text.reset();
+	}
 
 	void onBatch(const SrvFeed::Batch& b) override
 	{
@@ -64,6 +76,31 @@ public:
 		m_outline.frame(ctx, of);
 	}
 
+	void drawLabels(ID3D11DeviceContext* ctx, const ExtrasFrame& f) override
+	{
+		if(!labelsOn() || !f.grid || !f.plots || !f.fowStates)
+			return;
+		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_names == 2);
+		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, m_glyphs);
+		if(m_glyphs.empty())
+			return;
+		const auto status = m_text.draw(ctx, f.rtv, f.width, f.height, m_glyphs);
+		if(!status.ok())
+		{
+			Forward(this, ("extras: RiverNames: off for this session: " + status.str()).c_str());
+			m_names = 0;
+			m_text.reset();
+		}
+		else if(!m_drewNames)
+		{
+			char line[160];
+			snprintf(line, sizeof(line), "extras: RiverNames: first draw: %zu glyphs, %zu named rivers on map",
+			         m_glyphs.size(), m_layout.count());
+			Forward(this, line);
+			m_drewNames = true;
+		}
+	}
+
 	void totalsLine(char* out, size_t n) const override { m_outline.totalsLine(out, n); }
 
 	VisibleOutline& outline() { return m_outline; }
@@ -78,6 +115,11 @@ private:
 	ExtrasLogFn m_log = nullptr;
 	void* m_logCtx = nullptr;
 	VisibleOutline m_outline;
+	int m_names = 0;
+	bool m_drewNames = false;
+	rivers::Layout m_layout;
+	rivers::TextRenderer m_text;
+	std::vector<rivers::Glyph> m_glyphs;
 	int64_t m_batches = 0, m_events = 0;
 };
 

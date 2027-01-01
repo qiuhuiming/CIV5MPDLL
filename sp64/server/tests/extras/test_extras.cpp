@@ -577,6 +577,9 @@ static void TestModule()
 	const Case cases[] = {
 		{"", true, false},                                                              // every default: off
 		{"[Extras]\nVisibleAreaOutline = 1\n", true, false},                            // the category switch at 0
+		{"[Extras]\nRiverNames = 1\n", true, false},
+		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 1\n", true, true},
+		{"[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", false, false},
 		{"[Extras]\nEnableVisualAdditions = 1\n", true, false},                         // its own flag at 0
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", true, true},  // both on
 		{"[Extras]\nEnableVisualAdditions = 1\nVisibleAreaOutline = 1\n", false, false},   // the fog off: off (E6)
@@ -627,12 +630,51 @@ static void TestModule()
 	char line[512];
 	m->totalsLine(line, sizeof(line));
 	CHECK(strstr(line, "extras: VisibleAreaOutline: on;") != nullptr && strstr(line, "drawn 1") != nullptr);
+	// River lettering uses the same table as the fog. English avoids requiring
+	// a CJK font on the build host. Test both a fog-only change and a table edit.
+	Sp64Opt::Options names;
+	P("[Extras]\nEnableVisualAdditions = 1\nRiverNames = 2\n", names);
+	m->configure(names, true);
+	CHECK(m->labelsOn());
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);
+	std::vector<SrvFeed::PlotRecord> records(24);
+	for(int x = 0; x < 6; ++x)
+	{
+		records[12+x].known = SrvFeed::kPlotKnownRiverEdges;
+		records[12+x].riverEdges = 6;
+	}
+	f.plots = records.data();
+	f.plotKey = 1;
+	f.viewProj[0] = 2.0f / 328;
+	f.viewProj[12] = 0;
+	m->drawLabels(t.ctx, f);
+	bool alphaOk = false;
+	CHECK(t.lit(&alphaOk) > 20 && alphaOk && log.has("RiverNames: first draw:"));
+	t.clear(1.0f);
+	s.assign(24, PlotState::Unexplored);
+	f.fowStates = s.data();
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0);
+	m->releaseDevice();
+	CHECK(m->initDevice(t.dev).ok());
+	s.assign(24, PlotState::Seen);
+	f.fowStates = s.data();
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) > 20);
+	t.clear(1.0f);
+	for(auto& r : records) r.riverEdges = 0;
+	f.plotKey++;
+	m->drawLabels(t.ctx, f);
+	CHECK(t.lit(nullptr) == 0 && m->labelsOn());
 	// off again: draw does nothing
 	Sp64Opt::Options off;
 	m->configure(off, true);
 	t.clear(1.0f);
 	m->draw(t.ctx, f);
-	CHECK(!m->anyOn() && t.lit(nullptr) == 0);
+	m->drawLabels(t.ctx, f);
+	CHECK(!m->anyOn() && !m->labelsOn() && t.lit(nullptr) == 0);
 	m->releaseDevice();
 }
 

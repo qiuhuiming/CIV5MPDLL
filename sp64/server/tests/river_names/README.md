@@ -1,0 +1,16 @@
+# River name tests
+
+Run from `sp64/` with a C++14 compiler and assertions enabled.
+
+```sh
+c++ -std=c++14 -Iserver/src -Irender/include server/src/extras/river_paths.cpp \
+  server/tests/river_names/test_paths.cpp -o /tmp/test_paths
+/tmp/test_paths
+c++ -std=c++14 -Iserver/src -Irender/include server/src/extras/river_paths.cpp \
+  server/src/extras/river_layout.cpp server/tests/river_names/test_layout.cpp -o /tmp/test_layout
+/tmp/test_layout
+```
+
+The layout test uses a flat height sampler in place of the Windows height-field library. `test_layout dump` and `test_layout dump en` emit a 1536 × 864 orthographic fixture. Each `river` row lists projected corner pairs. Each `glyph` row gives a Unicode code point, centre x/y in pixels, clockwise rotation in radians, em size and opacity.
+
+On Windows, `python -I server/tests/extras/run_extras_test.py --out build/river-extras-tests` also exercises the D3D11 pass on WARP. The test renders English names to avoid depending on a Chinese font. It checks the option gates, loss of visibility, the plot table changing, alpha preservation and device recreation.

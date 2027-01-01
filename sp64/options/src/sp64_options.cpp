@@ -422,6 +422,14 @@ const Def kDefs[kCount] = {
 	 "  6 = a double track, 1.75 times.",
 	 kCatVisual, NULL,
 	 "City connection railroads"},
+	{"Extras", "RiverNames", kTypeInt, 0, 0, 2,
+	 "Draws names along explored rivers on the world map. Needs ServerRenderer = 1 and\n"
+	 "EnableVisualAdditions = 1. The names are local to this display.\n"
+	 "  0 = off (default).\n"
+	 "  1 = Chinese.\n"
+	 "  2 = English.",
+	 kCatVisual, NULL,
+	 "River names on the map"},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop

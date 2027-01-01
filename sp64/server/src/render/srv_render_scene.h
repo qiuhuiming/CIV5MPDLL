@@ -856,7 +856,7 @@ private:
 	std::unique_ptr<srvextras::SceneExtras> m_extras;
 	bool m_extrasConfigured = false;
 	void extrasDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
-	                const SceneFrame& f);
+	                const SceneFrame& f, bool labels = false);
 	// ticket 0199 part 2: the arc (m_arcR null: render_arc=0 or its start failed)
 	void arcInit(ID3D11Device* dev, const SceneOptions& o);
 	void arcDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w, uint32_t h,
