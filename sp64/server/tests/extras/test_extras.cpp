@@ -662,6 +662,9 @@ static void TestModule()
 	s.assign(24, PlotState::Seen);
 	f.fowStates = s.data();
 	m->drawLabels(t.ctx, f);
+	Sleep(300);   // a name that comes back fades in
+	t.clear(1.0f);
+	m->drawLabels(t.ctx, f);
 	CHECK(t.lit(nullptr) > 20);
 	t.clear(1.0f);
 	for(auto& r : records) r.riverEdges = 0;

@@ -25,6 +25,7 @@ struct Scene
 	float vp[16] = {};
 	Layout layout;
 	std::vector<Glyph> letters;
+	double now = 0;
 
 	Scene(bool wrap = false)
 	{
@@ -47,11 +48,15 @@ struct Scene
 		for(auto& p : plots) p.known = SrvFeed::kPlotKnownRiverEdges;
 	}
 
-	void draw(unsigned key = 1, bool english = false)
+	// One frame, or a pause of 'seconds' before it.
+	void draw(unsigned key = 1, bool english = false, double seconds = 1.0/60)
 	{
+		now += seconds;
 		layout.update(plots, key, W, H, grid.wrapX, english);
-		layout.place({grid, fog, vp, 1536, 864}, letters);
+		layout.place({grid, fog, vp, 1536, 864}, now, letters);
 	}
+
+	void rest(double seconds) { for(int i = 0; i < seconds*60; ++i) draw(); }
 
 	void bend()
 	{
@@ -92,6 +97,7 @@ void Bend()
 {
 	Scene s;
 	s.bend();
+	s.vp[13] = -0.3f;   // one of the bends in the middle of the view
 	s.draw();
 	assert(s.layout.count() == 1 && s.letters.size() >= 2);
 	const auto original = s.letters;
@@ -163,7 +169,7 @@ void Fog()
 	for(auto& plot : s.plots) plot.known = SrvFeed::kPlotKnownRiverEdges;
 	s.draw(3);
 	assert(!s.letters.empty());
-	s.layout.place({s.grid, nullptr, s.vp, 1536, 864}, s.letters);
+	s.layout.place({s.grid, nullptr, s.vp, 1536, 864}, s.now, s.letters);
 	assert(s.letters.empty());
 }
 
@@ -178,6 +184,111 @@ void Seam()
 		assert(s.layout.count() == 1 && !s.letters.empty());
 		for(const auto& g : s.letters) assert(std::abs(g.x - 768) < 150);
 	}
+}
+
+float Middle(const std::vector<Glyph>& letters)
+{
+	float x = 0;
+	for(const auto& g : letters) x += g.x / letters.size();
+	return x;
+}
+
+void Straight(Scene& s, int from, int to)
+{
+	for(int x = from; x < to; ++x) s.plots[5*W+x].riverEdges = 6;
+}
+
+void Length()
+{
+	// The same name on a short and a long river, both with room to spare.
+	float size[2], gap[2];
+	for(int i = 0; i < 2; ++i)
+	{
+		Scene s;
+		Straight(s, i ? 0 : 6, i ? W : 10);
+		s.draw();
+		assert(s.letters.size() >= 2);
+		size[i] = s.letters[0].size;
+		gap[i] = std::hypot(s.letters[1].x - s.letters[0].x, s.letters[1].y - s.letters[0].y);
+	}
+	assert(size[1] > size[0]*1.2f && size[1] < size[0]*1.35f);
+	assert(gap[1]/size[1] > gap[0]/size[0]*1.1f);
+
+	// Hidden parts of a river must not show in its lettering.
+	Scene s;
+	Straight(s, 0, W);
+	for(int y = 0; y < H; ++y)
+		for(int x = 0; x < W; ++x)
+			if(x < 6 || x > 9) s.fog[y*W+x] = PlotState::Unexplored;
+	s.draw();
+	assert(!s.letters.empty() && std::abs(s.letters[0].size - size[0]) < 0.01f);
+}
+
+void Centre()
+{
+	Scene s;
+	Straight(s, 0, W);
+	s.vp[12] = 0.6f;
+	s.draw();
+	assert(std::abs(Middle(s.letters) - 768) < 100 && s.letters[0].opacity > 0.9f);
+
+	// The camera moves: the name moves with the land, at full strength, also over the edge of the view.
+	auto last = s.letters;
+	for(int i = 0; i < 65; ++i)
+	{
+		s.vp[12] -= 0.015625f;   // 12 pixels
+		s.draw();
+		assert(s.letters.size() == last.size());
+		for(size_t k = 0; k < last.size(); ++k)
+			assert(std::abs(s.letters[k].x - last[k].x + 12) < 0.1f && s.letters[k].opacity > 0.9f);
+		last = s.letters;
+	}
+	assert(last[0].x < 0 && last.back().x > 0);
+
+	// It rests: the name fades out in place, and in again near the middle. It never moves while visible.
+	int moves = 0;
+	for(int i = 0; i < 90; ++i)
+	{
+		s.draw();
+		assert(s.letters.size() == last.size());
+		if(std::abs(s.letters[0].x - last[0].x) > 0.1f)
+		{
+			++moves;
+			assert(i >= 17 && last[0].opacity < 0.1f && s.letters[0].opacity < 0.1f);
+		}
+		last = s.letters;
+	}
+	assert(moves == 1 && std::abs(Middle(last) - 768) < 100 && last[0].opacity > 0.9f);
+
+	// A short pan keeps the name near enough to the middle: it stays in its place.
+	s.vp[12] += 0.3f;
+	s.draw();
+	last = s.letters;
+	s.rest(2);
+	assert(std::abs(s.letters[0].x - last[0].x) < 0.1f && s.letters[0].opacity > 0.9f);
+
+	// A jump of the camera far along the river puts the name in the new view.
+	s.vp[12] = 0.9f;
+	s.draw();
+	s.rest(1);
+	assert(!s.letters.empty() && s.letters[0].x > 691 && Middle(s.letters) < 1000);   // the river begins at 691
+}
+
+void Apart()
+{
+	// Two rivers side by side: names keep their distance while the camera moves and after they settle.
+	Scene s;
+	Straight(s, 0, W);
+	for(int x = 2; x < 13; ++x) s.plots[6*W+x].riverEdges = 6;
+	for(int i = 0; i < 200; ++i)
+	{
+		if(i % 100 < 40) s.vp[12] += i < 100 ? 0.02f : -0.04f;
+		s.draw();
+		for(size_t a = 0; a < s.letters.size(); ++a)
+			for(size_t b = 0; b < a; ++b)
+				assert(std::hypot(s.letters[a].x-s.letters[b].x, s.letters[a].y-s.letters[b].y) > 0.9f*s.letters[a].size);
+	}
+	assert(s.layout.count() == 2 && s.letters.size() >= 4);
 }
 } // namespace
 
@@ -207,4 +318,7 @@ int main(int argc, char**)
 	Clipped();
 	Fog();
 	Seam();
+	Length();
+	Centre();
+	Apart();
 }

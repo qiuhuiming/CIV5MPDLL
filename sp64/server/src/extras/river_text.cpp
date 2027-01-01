@@ -30,7 +30,7 @@ Status Check(HRESULT hr, const char* api)
 	return Status::fail(hr == E_OUTOFMEMORY ? Err::OutOfMemory : Err::Device, buf);
 }
 
-constexpr int kCell = 32, kEm = 24, kColumns = 32;
+constexpr int kCell = 48, kEm = 36, kColumns = 32;   // long rivers are set at 31 pixels per em in 1080p
 constexpr int kScale = 3, kRaster = kCell * kScale;
 constexpr int kWidth = kCell * kColumns;
 
@@ -93,7 +93,7 @@ struct Raster
 		   !ExtTextOutW(dc, (kRaster - box.cx) / 2, (kRaster - box.cy) / 2, ETO_OPAQUE, &bounds, &ch, 1, nullptr) ||
 		   !GdiFlush())
 			return Status::fail(Err::Device, "river labels: could not rasterize a letter");
-		// Average the 3x3 samples, then dilate the coverage for a soft two-texel halo.
+		// Average the 3x3 samples, then dilate the coverage for a soft three-texel halo.
 		for(int y = 0; y < kCell; ++y)
 			for(int x = 0; x < kCell; ++x)
 			{
@@ -103,16 +103,16 @@ struct Raster
 						sum += static_cast<const DWORD*>(pixels)[(y * kScale + j) * kRaster + x * kScale + i] & 255;
 				tile[y * kWidth + x].ink = (BYTE)(sum / (kScale * kScale));
 			}
-		for(int y = 2; y < kCell - 2; ++y)
-			for(int x = 2; x < kCell - 2; ++x)
+		for(int y = 3; y < kCell - 3; ++y)
+			for(int x = 3; x < kCell - 3; ++x)
 			{
 				int alpha = 0;
-				for(int j = -2; j <= 2; ++j)
-					for(int i = -2; i <= 2; ++i)
+				for(int j = -3; j <= 3; ++j)
+					for(int i = -3; i <= 3; ++i)
 					{
 						int v = tile[(y + j) * kWidth + x + i].ink;
-						if(i * i + j * j > 2)
-							v = v * (8 - i * i - j * j) / 6;
+						if(i * i + j * j > 4)
+							v = v * (18 - i * i - j * j) / 13;
 						if(v > alpha)
 							alpha = v;
 					}
@@ -205,6 +205,8 @@ struct TextRenderer::Impl
 		s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		s.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		s.MipLODBias = -0.5f;   // keep the usual sizes sharp
+		s.MaxLOD = D3D11_FLOAT32_MAX;
 		return Check(dev->CreateSamplerState(&s, &sampler), "CreateSamplerState");
 	}
 
@@ -232,13 +234,22 @@ struct TextRenderer::Impl
 		D3D11_TEXTURE2D_DESC t = {};
 		t.Width = kWidth;
 		t.Height = (UINT)masks.size() / kWidth;
-		t.MipLevels = t.ArraySize = t.SampleDesc.Count = 1;
+		t.MipLevels = 2;   // half size for the small names of a distant view
+		t.ArraySize = t.SampleDesc.Count = 1;
 		t.Format = DXGI_FORMAT_R8G8_UNORM;
 		t.Usage = D3D11_USAGE_IMMUTABLE;
 		t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		const D3D11_SUBRESOURCE_DATA data = {masks.data(), kWidth * sizeof(Mask), 0};
+		std::vector<Mask> half(masks.size() / 4);
+		for(size_t i = 0; i < half.size(); ++i)
+		{
+			const Mask* m = &masks[i / (kWidth / 2) * 2 * kWidth + i % (kWidth / 2) * 2];
+			half[i].ink = (BYTE)((m[0].ink + m[1].ink + m[kWidth].ink + m[kWidth + 1].ink + 2) / 4);
+			half[i].halo = (BYTE)((m[0].halo + m[1].halo + m[kWidth].halo + m[kWidth + 1].halo + 2) / 4);
+		}
+		const D3D11_SUBRESOURCE_DATA data[] = {{masks.data(), kWidth * sizeof(Mask), 0},
+		                                       {half.data(), kWidth / 2 * sizeof(Mask), 0}};
 		ComPtr<ID3D11Texture2D> tex;
-		C5R_TRY(Check(dev->CreateTexture2D(&t, &data, &tex), "CreateTexture2D"));
+		C5R_TRY(Check(dev->CreateTexture2D(&t, data, &tex), "CreateTexture2D"));
 		return Check(dev->CreateShaderResourceView(tex.Get(), nullptr, &atlas), "CreateShaderResourceView");
 	}
 

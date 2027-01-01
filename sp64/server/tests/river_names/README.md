@@ -11,6 +11,6 @@ c++ -std=c++14 -Iserver/src -Irender/include server/src/extras/river_paths.cpp \
 /tmp/test_layout
 ```
 
-The layout test uses a flat height sampler in place of the Windows height-field library. `test_layout dump` and `test_layout dump en` emit a 1536 × 864 orthographic fixture. Each `river` row lists projected corner pairs. Each `glyph` row gives a Unicode code point, centre x/y in pixels, clockwise rotation in radians, em size and opacity.
+The layout test uses a flat height sampler in place of the Windows height-field library. It also steps through frames of a moving and a resting camera: a name must stay on its piece of river while the camera moves and may change place only while it is invisible. `test_layout dump` and `test_layout dump en` emit a 1536 × 864 orthographic fixture. Each `river` row lists projected corner pairs. Each `glyph` row gives a Unicode code point, centre x/y in pixels, clockwise rotation in radians, em size and opacity.
 
 On Windows, `python -I server/tests/extras/run_extras_test.py --out build/river-extras-tests` also exercises the D3D11 pass on WARP. The test renders English names to avoid depending on a Chinese font. It checks the option gates, loss of visibility, the plot table changing, alpha preservation and device recreation.

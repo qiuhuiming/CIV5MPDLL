@@ -31,10 +31,21 @@ void Layout::update(const SrvFeed::PlotRecord* plots, uint32_t key, unsigned w, 
 		m_bits[i] = bits;
 	}
 	if(changed)
+	{
 		m_rivers = Trace(int(w), int(h), wrapX, m_bits, english);
+		m_labels.assign(m_rivers.size(), Label());
+		m_time = -1;
+	}
 }
 
 namespace {
+const float kCentre = 0.25f;     // a name within this share of the view from its middle stays where it is
+const float kCloser = 0.1f;      // and one outside moves only for at least this much
+const double kRest = 0.3;        // seconds without camera motion before a name moves
+const float kFade = 0.25f;       // seconds to fade a name in or out
+const float kEmphasis = 0.3f;    // extra size, and again extra spacing, of the longest rivers
+const size_t kShort = 8, kLong = 28;   // explored edges: no emphasis up to the first, all of it from the second
+
 struct Point
 {
 	float x, y;
@@ -60,17 +71,27 @@ bool Project(const View& v, Corner c, float offset, Point& pixel)
 	if(!(w > 0.00001f && clip(2) >= 0 && clip(2) <= w))
 		return false;
 	pixel = {(1 + clip(0)/w) * (0.5f * v.width), (1 - clip(1)/w) * (0.5f * v.height)};
-	// Keep a guard band for the tangent and smoothing near a screen edge.
-	return pixel.x >= -256 && pixel.x <= v.width + 256.0f && pixel.y >= -256 && pixel.y <= v.height + 256.0f;
+	// Keep a guard band for the tangent and smoothing near a screen edge, and for a name that is leaving the view.
+	const float band = (std::max)(256.0f, 0.4f * v.height);
+	return pixel.x >= -band && pixel.x <= v.width + band && pixel.y >= -band && pixel.y <= v.height + band;
 }
 
-// Interpolate by screen distance. Equal steps in hex or world space would bunch up
-// individual letters on steep turns or near the horizon.
+// How a name is set on its river. 'held' names were on screen in the last frame: they may be cut by the screen edge,
+// and the looser limits keep a small change of perspective from dropping them.
+struct Style
+{
+	float growth;
+	bool held, vertical;
+};
+
+// One explored stretch of a river near the view. Interpolate by screen distance. Equal steps in hex or
+// world space would bunch up individual letters on steep turns or near the horizon.
 struct Line
 {
+	size_t start = 0;      // river edge of the first corner
+	float growth = 0;      // emphasis for the length of the whole explored stretch, also outside the view
 	std::vector<Point> corners, points;
 	std::vector<float> distance;
-	std::vector<Glyph> candidate;
 
 	void smooth()
 	{
@@ -95,103 +116,164 @@ struct Line
 		return points[i-1] + (points[i] - points[i-1]) * ((s-distance[i-1]) / (distance[i]-distance[i-1]));
 	}
 
-	bool tryName(const View& v, const std::wstring& name, bool english, size_t anchor, std::vector<Glyph>& out)
+	// Sets style.vertical and, for a held name, clipped.
+	bool tryName(const View& v, const std::wstring& name, bool english, size_t anchor, Style& style,
+	             const std::vector<Glyph>& others, std::vector<Glyph>& letters, bool* clipped = nullptr) const
 	{
 		const float mid = distance[anchor];
 		const float pitch = 0.5f * (distance[anchor+1] - distance[anchor-1]);
 		const float scale = (std::max)(0.85f, (std::min)(2.0f, float(v.height) / 1080));
 		if(pitch <= 9 * scale)
 			return false;
-		const float em = (std::min)(24 * scale, 14 * scale + 0.17f * pitch);
-		const float spacing = english ? 0.72f * em : (std::min)(2.25f * em, 1.35f * em + 0.35f * pitch);
+		const float plain = (std::min)(24 * scale, 14 * scale + 0.17f * pitch);
+		const float larger = 1 + kEmphasis * style.growth;
+		const float em = plain * larger;
+		const float spacing = larger * larger *
+			(english ? 0.72f * plain : (std::min)(2.25f * plain, 1.35f * plain + 0.35f * pitch));
 		const float half = 0.5f * spacing * float(name.size()-1);
 		if(mid < half+em || distance.back()-mid < half+em)
 			return false;
 		const float opacity = (std::min)(0.97f, (pitch/scale - 9) * 0.16f);
 		const Point axis = at(mid+half) - at(mid-half);
-		const bool vertical = !english && std::abs(axis.y) > 1.4f * std::abs(axis.x);
+		const float steep = !style.held ? 1.4f : style.vertical ? 1.2f : 1.6f;
+		const bool vertical = !english && std::abs(axis.y) > steep * std::abs(axis.x);
 		const float dir = (vertical ? axis.y : axis.x) < 0 ? -1.0f : 1.0f;
-		candidate.clear();
+		size_t inView = 0;
+		bool cut = false;
+		letters.clear();
 		for(size_t i = 0; i < name.size(); ++i)
 		{
 			const float s = mid + dir * (float(i)*spacing - half);
 			const float step = (std::max)(em, pitch * 0.8f);
 			const Point d = (at(s+step) - at(s-step)) * dir;
 			const float len = d.length();
-			if(len < step * 0.75f || (vertical ? d.y : d.x) < -0.05f * len)
+			if(len < step * (style.held ? 0.65f : 0.75f) || (vertical ? d.y : d.x) < (style.held ? -0.12f : -0.05f) * len)
 				return false;  // hairpin or a reversed letter
 			// Keep the blue channel legible beside the lettering. Steep Chinese
 			// runs read top to bottom with upright glyphs.
 			const Point p = at(s) + Point{d.y,-d.x} * (0.63f * em / len);
 			if(p.x < em || p.y < em || p.x+em > v.width || p.y+em > v.height)
-				return false;
+			{
+				if(!style.held)
+					return false;
+				cut = true;
+			}
+			inView += p.x > -em && p.y > -em && p.x-em < v.width && p.y-em < v.height;
 			const float angle = vertical ? 0 : std::atan2(d.y, d.x);
-			if(!candidate.empty() && std::abs(candidate.back().angle - angle) > (english ? 0.62f : 1.1f))
+			if(!letters.empty() && std::abs(letters.back().angle - angle) > (english ? 0.62f : 1.1f) * (style.held ? 1.2f : 1))
 				return false;
-			for(const Glyph& g : candidate)
-				if((p - Point{g.x,g.y}).length() < (english ? 0.54f : 1.1f)*em)
+			for(const Glyph& g : letters)
+				if((p - Point{g.x,g.y}).length() < (english ? 0.54f : 1.1f) * (style.held ? 0.9f : 1) * em)
 					return false;
-			for(const Glyph& g : out)
-				if((p - Point{g.x,g.y}).length() < (g.size+em)*1.1f)
+			for(const Glyph& g : others)
+				if((p - Point{g.x,g.y}).length() < (g.size+em) * (style.held ? 0.95f : 1.1f))
 					return false;
-			candidate.push_back({name[i], p.x, p.y, angle, em, opacity});
+			letters.push_back({name[i], p.x, p.y, angle, em, opacity});
 		}
-		out.insert(out.end(), candidate.begin(), candidate.end());
-		return true;
-	}
-
-	bool finish(const View& v, const River& river, size_t start, bool english, std::vector<Glyph>& out)
-	{
-		if(corners.size() < 4)
-			return false;
-		smooth();
-		// Seek outwards from the same river vertex as the camera pans. Clipping a
-		// distant endpoint must not move a label that still fits in the viewport.
-		const size_t middle = (river.edges.size() + 1) / 2;
-		const size_t last = points.size() - 2;
-		const size_t anchor = middle <= start ? 1 : (std::min)(last, middle-start);
-		for(size_t k = 0; k < last; ++k)
-		{
-			if(anchor > k && tryName(v, river.name, english, anchor-k, out))
-				return true;
-			if(k && anchor+k <= last && tryName(v, river.name, english, anchor+k, out))
-				return true;
-		}
-		return false;
-	}
-
-	bool place(const View& v, const River& river, bool english, float offset, std::vector<Glyph>& out)
-	{
-		corners.clear();
-		size_t start = 0;
-		for(size_t i = 0; i < river.edges.size(); ++i)
-		{
-			using c5r::fow::PlotState;
-			const Edge& e = river.edges[i];
-			Point a{}, b{};
-			if(e.neighbor >= 0 && v.states[e.plot] != PlotState::Unexplored && v.states[e.neighbor] != PlotState::Unexplored &&
-			   (!corners.empty() || Project(v, e.a, offset, a)) && Project(v, e.b, offset, b))
-			{
-				if(corners.empty())
-				{
-					start = i;
-					corners.push_back(a);
-				}
-				corners.push_back(b);
-			}
-			else if(!corners.empty())
-			{
-				if(finish(v, river, start, english, out))
-					return true;
-				corners.clear();
-			}
-		}
-		return finish(v, river, start, english, out);
+		style.vertical = vertical;
+		if(clipped)
+			*clipped = cut;
+		return inView != 0;
 	}
 };
+
+// The explored stretches of a river near the view, in one copy of a wrapping map.
+void Gather(const View& v, const River& river, float offset, std::vector<Line>& out)
+{
+	using c5r::fow::PlotState;
+	auto explored = [&](size_t i) {
+		const Edge& e = river.edges[i];
+		return e.neighbor >= 0 && v.states[e.plot] != PlotState::Unexplored && v.states[e.neighbor] != PlotState::Unexplored;
+	};
+	const size_t first = out.size(), n = river.edges.size();
+	for(size_t i = 0; i < n; ++i)
+	{
+		if(!explored(i))
+			continue;
+		size_t end = i + 1;
+		while(end < n && explored(end))
+			++end;
+		// The length on the map, not on the screen: zooming or panning must not change the lettering.
+		const float length = (float(end - i) - float(kShort)) / float(kLong - kShort);
+		const float growth = (std::max)(0.0f, (std::min)(1.0f, length));
+		bool open = false;
+		for(; i < end; ++i)
+		{
+			Point a{}, b{};
+			if((!open && !Project(v, river.edges[i].a, offset, a)) || !Project(v, river.edges[i].b, offset, b))
+			{
+				open = false;
+				continue;
+			}
+			if(!open)
+			{
+				out.emplace_back();
+				out.back().start = i;
+				out.back().growth = growth;
+				out.back().corners.push_back(a);
+				open = true;
+			}
+			out.back().corners.push_back(b);
+		}
+	}
+	out.erase(std::remove_if(out.begin() + first, out.end(), [](const Line& l) { return l.corners.size() < 4; }), out.end());
+	for(size_t i = first; i < out.size(); ++i)
+		out[i].smooth();
+}
+
+// From the middle of the view: 0.5 at the middle of an edge.
+float OffCentre(const View& v, Point p)
+{
+	return Point{p.x / v.width - 0.5f, p.y / v.height - 0.5f}.length();
+}
+
+struct Spot
+{
+	size_t anchor = 0;
+	float growth = 0, off = 0;
+	int tier = 4;          // 0 large and central, 1 central, 2 large, 3 neither
+	bool vertical = false;
+	Point mid{};
+};
+
+int Tier(float off, bool large) { return (off <= kCentre ? 0 : 2) + (large ? 0 : 1); }
+
+// The best place for a whole name: near the middle of the view first, then in the size for its length.
+bool FindSpot(const View& v, const River& river, bool english, const std::vector<Line>& lines,
+              const std::vector<Glyph>& others, Spot& spot, std::vector<Glyph>& letters)
+{
+	struct Candidate { float off; const Line* line; size_t point; };
+	std::vector<Candidate> all;
+	for(const Line& line : lines)
+		for(size_t i = 1; i + 1 < line.points.size(); ++i)
+		{
+			const Point p = line.points[i];
+			if(p.x >= 0 && p.y >= 0 && p.x <= v.width && p.y <= v.height)
+				all.push_back({OffCentre(v, p), &line, i});
+		}
+	std::stable_sort(all.begin(), all.end(), [](const Candidate& a, const Candidate& b) { return a.off < b.off; });
+	for(int tier = 0; tier < 4; ++tier)
+		for(const Candidate& c : all)
+		{
+			const bool large = tier % 2 == 0;
+			if(Tier(c.off, large) != tier || (!large && c.line->growth == 0))
+				continue;
+			Style style = {large ? c.line->growth : 0, false, false};
+			if(!c.line->tryName(v, river.name, english, c.point, style, others, letters))
+				continue;
+			spot.anchor = c.line->start + c.point;
+			spot.growth = style.growth;
+			spot.off = c.off;
+			spot.tier = tier;
+			spot.vertical = style.vertical;
+			spot.mid = c.line->points[c.point];
+			return true;
+		}
+	return false;
+}
 }  // namespace
 
-void Layout::place(const View& v, std::vector<Glyph>& out) const
+void Layout::place(const View& v, double now, std::vector<Glyph>& out)
 {
 	out.clear();
 	const auto& g = v.grid;
@@ -200,14 +282,87 @@ void Layout::place(const View& v, std::vector<Glyph>& out) const
 	   g.h.size() != size_t(g.samplesX) * g.samplesY)
 		return;
 
-	Line line;
+	const bool first = m_time < 0;   // a new map appears with its names, without a fade
+	const float fade = first ? 1 : float((std::max)(0.0, now - m_time)) / kFade;
+	m_time = now;
+
 	const float period = float(g.samplesX-1) * g.sx;
-	for(const River& river : m_rivers)
+	std::vector<std::vector<Line>> lines(m_rivers.size());
+	std::vector<Glyph> letters;
+	// Names on screen keep their place on the river, so they move with the land while the camera moves.
+	// They go first: a name that comes into view must not push one away.
+	for(size_t i = 0; i < m_rivers.size(); ++i)
 	{
-		if(line.place(v, river, m_english, 0, out) || !m_wrap)
+		for(float offset : {0.0f, -period, period})
+			if(offset == 0 || m_wrap)
+				Gather(v, m_rivers[i], offset, lines[i]);
+		Label& label = m_labels[i];
+		if(!label.shown)
 			continue;
-		if(!line.place(v, river, m_english, -period, out))
-			line.place(v, river, m_english, period, out);
+		label.shown = false;
+		for(const Line& line : lines[i])
+		{
+			if(label.anchor <= line.start || label.anchor - line.start + 1 >= line.points.size())
+				continue;
+			const size_t point = label.anchor - line.start;
+			Style style = {label.growth, true, label.vertical};
+			if(!line.tryName(v, m_rivers[i].name, m_english, point, style, out, letters, &label.clipped))
+				continue;
+			label.alpha = (std::min)(1.0f, label.alpha + (label.leaving ? -fade : fade));
+			if(label.alpha <= 0)
+				break;   // faded out: a new place below
+			label.shown = true;
+			label.vertical = style.vertical;
+			const Point mid = line.points[point];
+			if((mid - Point{label.x, label.y}).length() > 0.75f)
+			{
+				label.x = mid.x;
+				label.y = mid.y;
+				label.rest = now;
+			}
+			label.off = OffCentre(v, mid);
+			label.large = label.growth > line.growth - 0.25f;
+			label.index = out.size();
+			for(Glyph& letter : letters)
+				letter.opacity *= label.alpha;
+			out.insert(out.end(), letters.begin(), letters.end());
+			break;
+		}
+	}
+
+	std::vector<Glyph> others;
+	for(size_t i = 0; i < m_rivers.size(); ++i)
+	{
+		Label& label = m_labels[i];
+		Spot spot;
+		if(!label.shown)
+		{
+			if(!FindSpot(v, m_rivers[i], m_english, lines[i], out, spot, letters))
+				continue;
+			label = Label();
+			label.shown = true;
+			label.anchor = spot.anchor;
+			label.growth = spot.growth;
+			label.vertical = spot.vertical;
+			label.alpha = first ? 1.0f : 0.0f;
+			label.x = spot.mid.x;
+			label.y = spot.mid.y;
+			label.rest = now;
+			label.index = out.size();
+			for(Glyph& letter : letters)
+				letter.opacity *= label.alpha;
+			out.insert(out.end(), letters.begin(), letters.end());
+			continue;
+		}
+		// Only once the camera rests does a name fade over to a clearly better place.
+		const int tier = Tier(label.off, label.large);
+		if(label.leaving || now - label.rest < kRest || (tier == 0 && !label.clipped))
+			continue;
+		label.rest = now;   // look again after another rest, not in every frame
+		others.assign(out.begin(), out.begin() + label.index);
+		others.insert(others.end(), out.begin() + label.index + m_rivers[i].name.size(), out.end());
+		if(FindSpot(v, m_rivers[i], m_english, lines[i], others, spot, letters))
+			label.leaving = label.clipped || spot.tier < tier || (spot.tier == tier && tier >= 2 && spot.off < label.off - kCloser);
 	}
 }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "srv_extras.h"
 #include <stdio.h>
+#include <chrono>
 #include "feed/srv_feed.h"
 #include "srv_extra_roads.h"
 #include "srv_extra_visible_outline.h"
@@ -81,7 +82,8 @@ public:
 		if(!labelsOn() || !f.grid || !f.plots || !f.fowStates)
 			return;
 		m_layout.update(f.plots, f.plotKey, f.fowW, f.fowH, f.grid->wrapX, m_names == 2);
-		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, m_glyphs);
+		const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		m_layout.place({*f.grid, f.fowStates, f.viewProj, f.width, f.height}, now, m_glyphs);
 		if(m_glyphs.empty())
 			return;
 		const auto status = m_text.draw(ctx, f.rtv, f.width, f.height, m_glyphs);
