@@ -45,10 +45,10 @@ void StandHit(const char* szMethod) { g_hits.push_back(szMethod); }
 // runs), 0 off, -1 not known
 static int g_damageEvents = 1, g_modOptReads = 0;
 int SrvDbBattleDamageEvents() { ++g_modOptReads; return g_damageEvents; }
-static std::vector<SrvMapNameRow> g_riverRows;   // the table MapNames
-bool SrvDbMapNames(const char*, std::vector<SrvMapNameRow>& rows, int& maxDistance)
+static std::vector<SrvMapNameRow> g_riverRows, g_mountainRows;   // the table MapNames
+bool SrvDbMapNames(const char* kind, std::vector<SrvMapNameRow>& rows, int& maxDistance)
 {
-	rows = g_riverRows;
+	rows = strcmp(kind, "RIVER") == 0 ? g_riverRows : strcmp(kind, "MOUNTAIN_RANGE") == 0 ? g_mountainRows : std::vector<SrvMapNameRow>();
 	maxDistance = 12;
 	return !rows.empty();
 }
@@ -1863,10 +1863,10 @@ static void TestRollingTiming()
 	g_cfgRoll = INT32_MIN;
 }
 
-// the river names: the civilizations with a starting place, each with its own names and with those of the others of its group
-static void TestRiverNames()
+// the map names: the civilizations with a starting place, each with its own names and with those of the others of its group
+static void TestMapNames()
 {
-	g_test = "river-names";
+	g_test = "map-names";
 	auto row = [](int civ, const char* group, const wchar_t* name) {
 		SrvMapNameRow r;
 		r.civilization = civ;
@@ -1875,6 +1875,7 @@ static void TestRiverNames()
 		return r;
 	};
 	g_riverRows = {row(20, "A", L"a1"), row(20, "A", L"a2"), row(21, "A", L"b1"), row(22, "B", L"c1"), row(23, "", L"d1"), row(-1, "", L"x1")};
+	g_mountainRows = {row(23, "", L"m1"), row(-1, "", L"m2")};
 	Fresh(false);
 	const int starts[5] = {12, 30, 5, -1, 7}, civs[5] = {20, 23, 20, 20, 21};
 	for (int i = 0; i < 5; ++i)
@@ -1903,9 +1904,18 @@ static void TestRiverNames()
 			CHECK(h[2].plot == 7 && h[2].names.size() == 1 && h[2].groupNames.size() == 2);
 		}
 	}
-	CHECK(Drained().riverNames == nullptr);   // handed over once
-	Balanced("river-names");
+	CHECK(b.mountainNames != nullptr);   // the mountain ranges have their own names
+	if (b.mountainNames)
+	{
+		const SrvFeed::MapNaming& m = *b.mountainNames;
+		CHECK(m.general.size() == 1 && m.general[0].zh == L"m2" && m.homes.size() == 3);
+		CHECK(m.homes.size() == 3 && m.homes[0].names.empty() && m.homes[1].names.size() == 1 && m.homes[1].names[0].zh == L"m1");
+	}
+	const SrvFeed::Batch after = Drained();
+	CHECK(after.riverNames == nullptr && after.mountainNames == nullptr);   // handed over once
+	Balanced("map-names");
 	g_riverRows.clear();
+	g_mountainRows.clear();
 	g_context.map = nullptr;
 }
 
@@ -1940,7 +1950,7 @@ int main()
 	TestLoadSnapshotNotReached();
 	TestLoadSnapshotRefused();
 	TestRollingTiming();
-	TestRiverNames();
+	TestMapNames();
 #ifdef FEED_TEST_INJECT_FAIL
 	g_test = "injected";
 	CHECK(1 == 2);
