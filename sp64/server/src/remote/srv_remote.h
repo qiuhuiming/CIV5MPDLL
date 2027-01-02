@@ -52,7 +52,7 @@ bool InUpdate();                                // this thread is inside the dis
 uint32_t StreamOpen(const uint8_t* p, uint32_t n);
 uint32_t StreamOpenPull(uint32_t token, uint32_t ahead, uint32_t startAbsFallback);
 // vp64 patch (2026-12-17): the out-stream buffer size for the following saves (0 = default); the post-save check
-// (srv_savecheck.cpp) sets 1 MB around its retry.
+// (srv_savecheck.cpp) sets 64 KB around its retry.
 void SetStreamOutChunk(uint32_t n);
 // vp64 patch (2026-11-30, position awareness): ahead: read-ahead the proxy allows (0 = exact pulls); startAbsFallback:
 // where this session's byte 0 is in the proxy's stream when the open is not nested in a pull stream of that token.

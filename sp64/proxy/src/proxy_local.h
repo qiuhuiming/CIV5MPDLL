@@ -21,7 +21,7 @@
 //    from the server while nothing was in flight is kept with the epoch it was read in; it is answered locally while
 //    the epoch is unchanged and nothing is in flight. local_verify=1 asks the server as well and compares.
 // 4. (issue 2805) The UI-Lua mirror: the same epoch rule for kRt_LuaCall of pure-listed DLL Lua functions with scalar
-//    results (proxy/model/lua-pure-bindings.tsv), switched by sp64proxy.ini lua_mirror (default 0 = shadow counters
+//    results (proxy/model/lua-pure-bindings.tsv), switched by sp64proxy.ini lua_mirror (default 0 = off, shadow = counters
 //    only); declarations below (Lua*), the call path in proxy_lua.cpp LuaCallImpl.
 #pragma once
 #include "proxy_rt.h"
@@ -100,7 +100,7 @@ bool GameHandle(vpipc::Handle& h);
 // arguments and an all-scalar result (nil, boolean, number, string), is kept with the epoch it was read in, keyed by
 // (function id, encoded arguments). The epoch used here is the Lua epoch: g_epoch minus the bumps of pure-listed Lua
 // calls in shadow mode (in mirror mode those calls are forced pure, so it equals g_epoch). Modes: 0 = off (local
-// answers off), 1 = shadow (sp64proxy.ini lua_mirror=0, the default: every call still crosses and bumps as before; a
+// answers off), 1 = shadow (sp64proxy.ini lua_mirror=shadow: every call still crosses and bumps as before; a
 // lookup that would have hit is only counted), 2 = mirror (lua_mirror=1: hits are answered here; the pure-listed call
 // does not bump the epoch, which ForcePureNext makes exact for that one call).
 int LuaMode();

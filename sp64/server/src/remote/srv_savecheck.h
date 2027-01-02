@@ -1,4 +1,4 @@
-// srv_savecheck.h - vp64 patch (2026-12-17): post-save verification, the 1 MB engine retry and the 64-bit self-save,
+// srv_savecheck.h - vp64 patch (2026-12-17): post-save verification, the 64 KB engine retry and the 64-bit self-save,
 // in the 64-bit server.
 //
 // Moved here from the proxy (proxy_savecheck.cpp of commit 2a765cbb): the 32-bit EXE holds neither the save file nor
@@ -6,16 +6,16 @@
 // AutoSave / SaveGame the DLL asked the engine for, i.e. after the engine wrote header + pregame and closed the file:
 //   - find the newest .Civ5Save under <player>\Saves and <player>\ModdedSaves written since the call;
 //   - read it and inflate every body piece into one reused 1 MB buffer (Civ5Split / zlib), logging one line;
-//   - on failure: set the server's own out-stream chunk override to 1 MB, call the same engine save again through
+//   - on failure: set the server's own out-stream chunk override to 64 KB, call the same engine save again through
 //     the remote object (the redo callback), restore the default, validate the new file;
 //   - on failure again: have the 64-bit server write the save itself (hooks.selfSave: serializes the live game and
 //     writes a complete .Civ5Save over the failed file, no 32-bit path involved) and validate that file;
 //   - still failing: one LOUD line and the warning popup, shown by the proxy (kRtE_SaveWarn).
 // The fault injection of the test stays VPPROXY_SAVE_CHECK_FAULT (first / second / third / all) or
-// <player>\SP64\save-check-fault.txt, read in the server now. The checks run in order (the engine's file, the 1 MB
+// <player>\SP64\save-check-fault.txt, read in the server now. The checks run in order (the engine's file, the 64 KB
 // retry's, the 64-bit self-saved file) and a later one is reached only when the earlier one failed, so each mode
-// forces every check up to its own: first = only the engine's file (the 1 MB retry succeeds); second = the engine's
-// file and the 1 MB retry (the 64-bit self-save succeeds); third = all three (the self-saved file fails verification
+// forces every check up to its own: first = only the engine's file (the 64 KB retry succeeds); second = the engine's
+// file and the 64 KB retry (the 64-bit self-save succeeds); third = all three (the self-saved file fails verification
 // and the warning is shown); all = the same as third.
 //
 // The pure part (After and its helpers) has no server dependency beyond srv_civ5save.cpp + zlib: it takes the player
@@ -51,7 +51,7 @@ bool ValidatePath(const wchar_t* wszPath, std::string& why, unsigned long long* 
 // The fault injection mode ("first" / "second" / "third" / "all" / "").
 std::string FaultMode(const std::wstring& wstrUserDir);
 // After a save call that started at startedFt (FileTimeNow before it): check; on failure retry through redo(pCtx)
-// with 1 MB chunks (when redo is NULL: no engine retry, straight to the 64-bit self-save); on failure again
+// with 64 KB chunks (when redo is NULL: no engine retry, straight to the 64-bit self-save); on failure again
 // self-save through hooks.selfSave; warn through hooks.warn if that fails too.
 // what == "Save" (an EXE-initiated save: the 32-bit EXE called the DLL's serializers directly) takes the save's
 // kind for the log lines from the file name (AutoSave / QuickSave / SaveGame).

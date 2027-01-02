@@ -23,7 +23,7 @@ namespace
 {
 using namespace ProxyLiveReload;
 
-Hooks g_hooks = { NULL };
+Hooks g_hooks = { NULL, NULL };
 Stats g_stats;
 uint8_t* g_testBase = NULL;
 size_t g_testSize = 0;
@@ -33,6 +33,8 @@ vplr::Section* g_sec = NULL;
 uint32_t g_framesSinceTry = 0;
 bool g_triedOnce = false;
 bool g_loggedNoSection = false;
+uint32_t g_waitReq = 0;      // the request that waits for memory (0 = none) and the frames since its last check
+uint32_t g_waitFrames = 0;
 
 int g_exeState = 0;   // 0 not checked, 1 good, < 0 the refusal (kRefusedExe / kRefusedPattern)
 char g_exeWhy[200];
@@ -400,6 +402,31 @@ bool OpenSection()
 	Logf("livereload: section of server pid %u opened (the EXE's ice and coast waves follow live terrain, ticket 0586)", s->serverPid);
 	return true;
 }
+
+// True when the request must stay unanswered for now (proxy_livereload.h).
+bool WaitForMemory(const vplr::Section& s, uint32_t req)
+{
+	if (!g_hooks.mustWait || !(s.reqFlags & vplr::kReqIce)) return false;
+	const bool again = g_waitReq == req;
+	if (again && ++g_waitFrames < kWaitFrames) return true;
+	g_waitFrames = 0;
+	char text[120];
+	text[0] = 0;
+	if (g_hooks.mustWait(text, sizeof(text)))
+	{
+		if (!again)
+		{
+			g_waitReq = req;
+			++g_stats.waited;
+			Logf("livereload: request %u waits: too little memory for Ice_Reload (%s); checked again every %u frames", req, text,
+			     (unsigned)kWaitFrames);
+		}
+		return true;
+	}
+	if (again) Logf("livereload: request %u goes on (%s)", req, text);
+	g_waitReq = 0;
+	return false;
+}
 }  // namespace
 
 namespace ProxyLiveReload
@@ -420,6 +447,7 @@ void OnFrame(lua_State* L)
 	const uint32_t req = s.reqSeq;
 	if (req == s.ackSeq) return;
 	MemoryBarrier();
+	if (WaitForMemory(s, req)) return;
 	Serve(L, s, req);
 }
 
@@ -427,9 +455,9 @@ Stats GetStats() { return g_stats; }
 
 void StatusLine(char* out, size_t cap)
 {
-	_snprintf_s(out, cap, _TRUNCATE, "livereload: section %s, %u requests (ice ok %u, waves ok %u, failures %u), bits set %u cleared %u, "
+	_snprintf_s(out, cap, _TRUNCATE, "livereload: section %s, %u requests (ice ok %u, waves ok %u, failures %u, waited for memory %u), bits set %u cleared %u, "
 	            "Ice_Reload max %.1f ms, Waves_Reload max %.1f ms",
-	            g_sec ? "open" : "not open", g_stats.requests, g_stats.iceOk, g_stats.wavesOk, g_stats.failures, g_stats.bitsSet,
+	            g_sec ? "open" : "not open", g_stats.requests, g_stats.iceOk, g_stats.wavesOk, g_stats.failures, g_stats.waited, g_stats.bitsSet,
 	            g_stats.bitsCleared, g_stats.iceMicrosMax / 1000.0, g_stats.wavesMicrosMax / 1000.0);
 }
 
@@ -450,6 +478,7 @@ void ResetForTest()
 	g_framesSinceTry = 0;
 	g_triedOnce = false;
 	g_loggedNoSection = false;
+	g_waitReq = g_waitFrames = 0;
 	g_exeState = 0;
 	g_ice = NULL;
 	memset(&g_stats, 0, sizeof(g_stats));

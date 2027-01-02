@@ -180,7 +180,7 @@ const uint32_t kPlotCoordMaxMs = 300;   // a mapping older than this is not trus
 
 
 // ---- the UI-Lua mirror (issue 2805) -------------------------------------------------------------------------------
-int g_luaMode = 0;            // 0 off, 1 shadow (lua_mirror=0), 2 mirror (lua_mirror=1)
+int g_luaMode = 0;            // 0 off (lua_mirror=0), 1 shadow (lua_mirror=shadow), 2 mirror (lua_mirror=1)
 bool g_luaStale = false;      // local_test=luastale
 // Shadow mode: the bumps of the pure-listed Lua calls (which still bump g_epoch / g_inflight there) are subtracted to
 // give the Lua epoch, so that the would-hit count says what the mirror would answer. Zero in mirror mode.
@@ -401,10 +401,11 @@ void InitTables()
 	// Issue 2805: the UI-Lua mirror's keys come from the same sp64proxy.ini (proxy_update.cpp ProxyIniSettings).
 	{
 		const ProxyLogic::Settings& st = ProxyIniSettings();
-		g_luaMode = g_on ? (st.luaMirror ? 2 : 1) : 0;
+		// The shadow only counts, but it keeps every answer: 122,933 and 175,802 entries in two games that ended without memory.
+		g_luaMode = g_on ? (st.luaMirror ? 2 : st.luaShadow ? 1 : 0) : 0;
 		g_luaStale = g_on && st.localTest == "luastale";
 		ProxyRtInt::Log("local: UI-Lua mirror %s%s", g_luaMode == 2 ? "ON (lua_mirror=1)" : (g_luaMode == 1 ? "shadow only "
-		                "(lua_mirror=0: every Lua call crosses; would-hits counted)" : "off (local answers off)"),
+		                "(lua_mirror=shadow: every Lua call crosses; would-hits counted)" : "off (every Lua call crosses, nothing is kept)"),
 		                g_luaStale ? "; NEGATIVE TEST local_test=luastale: Lua entries are answered whatever their epoch" : "");
 	}
 	g_ready = true;

@@ -90,7 +90,7 @@ Settings::Settings()
 	: iniFound(false), modeOn(false), keepRuns(3), keepRunsSet(false), locDbSet(false), dllLogLevel(DLL_LOG_OFF),
 	  dllLogLevelSet(false), dllLogs(false), onDeathExit(true), strict(false),
 	  connectTimeoutMs(60000), replySpinUs(0), idleSpinUs(0), singleThreadHost(false), counters(true),
-	  localAnswers(true), localVerify(false), plotCache(true), keepTemp(false), testSlotPoll(0), luaMirror(false), pack(false), failed(false),
+	  localAnswers(true), localVerify(false), plotCache(true), keepTemp(false), testSlotPoll(0), luaShadow(false), luaMirror(false), pack(false), failed(false),
 	  uiBridge(false), uiBridgeTest(false)
 {
 }
@@ -231,9 +231,10 @@ void ParseSettings(const std::string& text, bool found, const std::string& iniPa
 			}
 			else if (k == "lua_mirror")
 			{
-				// Issue 2805: the UI-Lua mirror (proxy_local.h); 0 = shadow counters only.
-				if (ParseBool(v, b)) s.luaMirror = b;
-				else s.problems += "ini: lua_mirror must be 0 or 1 (kept 0)\n";
+				// Issue 2805: the UI-Lua mirror (proxy_local.h); shadow = counters only.
+				if (ParseBool(v, b)) { s.luaMirror = b; s.luaShadow = false; }
+				else if (v == "shadow") { s.luaMirror = false; s.luaShadow = true; }
+				else s.problems += "ini: lua_mirror must be 0, 1 or shadow (kept 0)\n";
 			}
 			else if (k == "test_slot_poll")
 			{

@@ -113,8 +113,9 @@ struct Settings
 	                          // through the proxy's own wrappers (proxy_update.cpp), so a headless verify run checks a
 	                          // counted number of mirror answers. Honoured only with host=headless in a process whose EXE
 	                          // is not the game's (CivilizationV*.exe): otherwise logged and ignored
+	bool luaShadow;           // lua_mirror=shadow: count what the UI-Lua mirror would answer (it keeps up to 200,000 answers)
 	bool luaMirror;           // lua_mirror= (default 0; issue 2805): 1 = the UI-Lua mirror answers pure Lua reads
-	                          // (proxy_local.h); 0 = every Lua call crosses as before, the mirror only counts would-hits.
+	                          // (proxy_local.h); 0 = every Lua call crosses and nothing is kept.
 	                          // local_test=luastale is its negative test (Lua entries answered whatever their epoch)
 	bool pack;                // pack= (default 0; issue 3504): 1 = x64_dir is a DLL pack (proxy_pack.h, tools/release/
 	                          // README.md section 5): manifest.json is checked before the server starts, and a missing

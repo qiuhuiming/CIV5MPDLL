@@ -46,7 +46,7 @@ enum RtMethod
 	kRt_LuaCall = 0xFFF00012u,         // args: value callee (kLCFunc or kLSRef), u32 nargs, nargs x value.
 	                                   // Issue 2805: bits 30-31 of the nargs word carry the phase the proxy saw
 	                                   // (0 unknown = local answers off, 1 open, 2 in flight); bit 29 marks a Lua-mirror would-hit
-	                                   // (lua_mirror=0) or the verifying read of a hit (issue 2805); the server masks them
+	                                   // (lua_mirror=shadow) or the verifying read of a hit (issue 2805); the server masks them
 	                                   // out and counts per function and phase (proxy-lua-calls.tsv).
 	                                   // ret: u32 status (0 ok, 1 Lua error); ok: u32 nres, nres x value;
 	                                   // error: str message (raised in the engine VM with lua_error).

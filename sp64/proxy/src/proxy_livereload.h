@@ -7,6 +7,10 @@
 // frame, with that listener's Lua state. Per frame it costs one read of the section's two sequence words; the section is
 // looked for every kOpenEveryFrames frames until server.exe has made it.
 //
+// Ice_Reload takes 20 to 30 MB of the 32-bit game for a moment and may keep some of it. A game of 2027-01-02 with 43 MB
+// left ended 70 ms after one. So a request with ice waits, unanswered, while Hooks::mustWait says so; it is asked again
+// every kWaitFrames frames. The server posts no second request while one is unanswered and draws the ice it has.
+//
 // For a request (reqSeq != ackSeq) it:
 //   1. checks the EXE once per process: the build from the registry (PE stamp and SizeOfImage, vp_exe_build.h), the
 //      symbols ice_reload, ice_ice and cam_grid carried to it (the build table, exebuild/symbols/shell.tsv; ticket 0619),
@@ -34,12 +38,15 @@ namespace ProxyLiveReload
 struct Hooks
 {
 	void (*log)(const char* line);   // one line, no newline; NULL = no log
+	// 2027-01-02: true while the process has too little memory for Ice_Reload (proxy_memory.h); `text` receives the
+	// numbers for the log. Asked only while a request with ice waits. NULL = never wait.
+	bool (*mustWait)(char* text, size_t cap);
 };
 void SetHooks(const Hooks& h);
 
 // The drain's frame Lua hook (main thread).
 void OnFrame(lua_State* L);
-enum { kOpenEveryFrames = 60 };
+enum { kOpenEveryFrames = 60, kWaitFrames = 600 };   // kWaitFrames: between two memory checks of a waiting request
 
 struct Stats
 {
@@ -48,6 +55,7 @@ struct Stats
 	uint32_t bitsSet, bitsCleared;
 	int32_t lastIce, lastWaves;
 	uint32_t iceMicrosMax, wavesMicrosMax;
+	uint32_t waited;   // requests that had to wait for memory
 };
 Stats GetStats();
 void StatusLine(char* out, size_t cap);

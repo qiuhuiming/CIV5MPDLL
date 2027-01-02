@@ -566,6 +566,26 @@ TEST(payload_sizes_both_directions) {
     CHECK(srv.stop(c));
 }
 
+// 2027-01-02: a piece of a save (kRtE_StreamOutChunk: token, length, 240 KB; server/src/remote/srv_rt.cpp) must cross in
+// the data area of the default size. A larger payload is put together in a buffer of the 32-bit game.
+TEST(save_piece_needs_no_buffer) {
+    WATCHDOG(60);
+    Pair p;
+    Server srv(p.s(), p.sctx);
+    Channel& c = p.c();
+    for (int k = 0; k < 3; ++k) {
+        Writer& w = c.begin_call(M_PEER_ECHO);
+        w.u32(8 + (240u << 10));
+        w.u32(k);
+        Reader r;
+        CHECK(c.end_call(r) == Status::Ok);
+        CHECK_EQ(r.u32(), 1u);
+    }
+    ChannelStats cs = c.stats(), ss = p.s().stats();
+    CHECK_EQ(cs.chunksIn + cs.chunksOut + ss.chunksIn + ss.chunksOut, 0u);
+    CHECK(srv.stop(c));
+}
+
 TEST(nesting_depths_and_limit) {
     WATCHDOG(30);
     Pair p;

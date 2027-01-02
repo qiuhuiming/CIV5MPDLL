@@ -59,7 +59,7 @@ def exebuild_flags(s):
 
 
 def sources(lua_src):
-    return [HERE / 'livereload_test.cpp', SRC / 'proxy_livereload.cpp'] + \
+    return [HERE / 'livereload_test.cpp', SRC / 'proxy_livereload.cpp', SRC / 'proxy_memory.cpp'] + \
         sorted(p for p in lua_src.glob('*.c') if p.name not in LUA_SKIP)
 
 

@@ -984,7 +984,7 @@ void FlushReleases(uint32_t chan)
 // Issue 2805 (proxy-design 17): kRt_LuaCall of a DLL Lua function that is `pure` in proxy/model/lua-pure-bindings.tsv
 // (the `lua` lines of the loaded purity.tsv, derived from the table's pure rows; issue 3503), with scalar or instance
 // arguments and an all-scalar result, is answered from ProxyLocal's Lua table while the epoch it was read in holds (lua_mirror=1), or only counted
-// as a would-hit (lua_mirror=0). Function names are learnt where the proxy builds the thunks (PushTypeTable:
+// as a would-hit (lua_mirror=shadow). Function names are learnt where the proxy builds the thunks (PushTypeTable:
 // "<Type>.<key>", RegisterScriptLibraries: "<global>.<key>" and "<global>"); a function id is pure when any of its
 // names is (the purity belongs to the C function).
 const uint32_t kFnMax = 16384;
@@ -2298,7 +2298,7 @@ bool LuaServe(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 
 // Issue 2805: per-function lines of the UI-Lua mirror (ProxyLocal::Report: every snapshot and the shutdown): the 20
 // pure-listed functions with the most candidate calls (pure-listed, simple arguments), with hits (lua_mirror=1) or
-// would-hits (lua_mirror=0) and fills (scalar replies offered to the table).
+// would-hits (lua_mirror=shadow) and fills (scalar replies offered to the table).
 void ProxyLuaMirrorReport()
 {
 	std::vector<std::pair<LONG, uint32_t> > v;
