@@ -102,6 +102,9 @@ void StreamOutRet(vpipc::Reader& r, FDataStream& s);
 // its session and the positions for that engine stream (a second load in one session otherwise got the old session,
 // which sits at the previous load's end: the run 20261130-205151 died there).
 void SaveLoadBegin(FDataStream& s);
+// 2027-01-02: once per ICvGame1::Update: gives the bytes of a loaded save back when no read came for 30 s; returns what
+// is still held, in bytes.
+unsigned long long SaveBodyUpkeep();
 // vp64 patch (2026-12-17): the user's game directory (the root Civ5FindSaveBody searches: Saves, ModdedSaves).
 std::string SaveUserDir();
 

@@ -3,6 +3,7 @@
 // process's memory and the real named section of this process's id (the server's role is played here).
 // Written 2026-11-19 for this repository (GPL-3.0-or-later). Run by test_livereload.py.
 #include "proxy_livereload.h"
+#include "proxy_memory.h"
 #include "vp_livereload.h"
 #include <windows.h>
 #include "proxy_exe.h"   // ticket 0619: the build registry and the build table
@@ -211,6 +212,15 @@ std::string Num(long v)
 	return b;
 }
 }  // namespace
+
+bool g_lowMemory = false;
+int g_memoryAsked = 0;
+bool LowMemory(char* text, size_t cap)
+{
+	++g_memoryAsked;
+	_snprintf_s(text, cap, _TRUNCATE, "test");
+	return g_lowMemory;
+}
 
 int main(int argc, char** argv)
 {
@@ -422,6 +432,73 @@ int main(int argc, char** argv)
 		      g_sec->why);
 	}
 	ProxyExe::Test::DropSymbol(-1);
+
+	// 18. 2027-01-02: too little memory: a request with ice waits unanswered, is asked again every kWaitFrames frames and
+	// goes on once there is memory; a request for the waves alone never waits
+	{
+		ProxyLiveReload::Hooks low = { LogHook, LowMemory };
+		ProxyLiveReload::SetHooks(low);
+		MakeImage(kVpExeBuild4390913, true, 4, 3);
+		Frame();
+		const int iceBefore = GlobalInt("ice_calls");
+		g_lowMemory = true;
+		g_memoryAsked = 0;
+		std::vector<int> want;
+		want.push_back(2 * 4 + 1);
+		Request(vplr::kReqIce, 4, 3, want, 1);
+		Frame();
+		Check("low memory: unanswered, nothing written or called, logged", g_sec->ackSeq != g_sec->reqSeq && GridByte(1, 2) == 0 &&
+		      GlobalInt("ice_calls") == iceBefore && ProxyLiveReload::GetStats().waited == 1 && LogHas("waits: too little memory"));
+		Frames(ProxyLiveReload::kWaitFrames - 1);
+		Check("low memory: no second look before kWaitFrames", g_memoryAsked == 1, Num(g_memoryAsked));
+		Frame();
+		Check("low memory: the second look at kWaitFrames, still waiting, counted once", g_memoryAsked == 2 &&
+		      g_sec->ackSeq != g_sec->reqSeq && ProxyLiveReload::GetStats().waited == 1, Num(g_memoryAsked));
+		g_lowMemory = false;
+		Frames(ProxyLiveReload::kWaitFrames);
+		Check("memory again: served once", g_sec->ackSeq == g_sec->reqSeq && g_sec->iceResult == vplr::kOk && GridByte(1, 2) == 0x80 &&
+		      GlobalInt("ice_calls") == iceBefore + 1 && LogHas("goes on"), g_sec->why);
+		g_lowMemory = true;
+		const int asked = g_memoryAsked;
+		Request(vplr::kReqWaves, 4, 3, want, 0);
+		Frame();
+		Check("low memory: the waves alone do not wait", g_sec->ackSeq == g_sec->reqSeq && g_memoryAsked == asked);
+		g_lowMemory = false;
+	}
+	// 19. the real measurement (proxy_memory.cpp): the limits, and a block that is taken shows
+	{
+		ProxyMemory::Sample s;
+		memset(&s, 0, sizeof(s));
+		s.free = ProxyMemory::kReloadFree;
+		s.largestFree = ProxyMemory::kReloadBlock;
+		Check("memory: at the limits a reload runs", !ProxyMemory::TooShortForReload(s));
+		s.largestFree -= 1;
+		Check("memory: a smaller largest block waits", ProxyMemory::TooShortForReload(s));
+		s.largestFree += 1;
+		s.free -= 1;
+		Check("memory: less free memory waits", ProxyMemory::TooShortForReload(s));
+		const unsigned long long k64 = 64ull << 20;
+		const ProxyMemory::Sample a = ProxyMemory::Take();
+		void* p = VirtualAlloc(NULL, (SIZE_T)k64, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+		void* w = VirtualAlloc(NULL, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_WRITECOMBINE);
+		const ProxyMemory::Sample b = ProxyMemory::Take();
+		char t[160];
+		_snprintf_s(t, sizeof(t), _TRUNCATE, "free %I64u -> %I64u, large %I64u -> %I64u, graphics %I64u -> %I64u", a.free, b.free,
+		            a.privLarge, b.privLarge, a.graphics, b.graphics);
+		Check("memory: 64 MB taken show as free less and large private more", p && a.free - b.free >= k64 && b.privLarge - a.privLarge >= k64, t);
+		MEMORY_BASIC_INFORMATION mbi;
+		if (w && VirtualQuery(w, &mbi, sizeof(mbi)) && (mbi.Protect & PAGE_WRITECOMBINE))
+			Check("memory: write-combined pages count as graphics", b.graphics - a.graphics == 1 << 20, t);
+		else
+			printf("skip memory: write-combined pages (this system does not report the flag, as Wine 9)\n");
+		Check("memory: the kinds add up", b.priv == b.privLarge + b.privMedium + b.privSmall &&
+		      b.committed == b.image + b.graphics + b.mapped + b.priv);
+		if (p) VirtualFree(p, 0, MEM_RELEASE);
+		if (w) VirtualFree(w, 0, MEM_RELEASE);
+		char line[512];
+		Check("memory: the first line comes", ProxyMemory::OnUpdate(46u << 20, line, sizeof(line)) && strstr(line, "save body 46.0 MB"), line);
+		Check("memory: no second line within a minute", !ProxyMemory::OnUpdate(0, line, sizeof(line)));
+	}
 
 	// 15. a section of another version is not used
 	ProxyLiveReload::ResetForTest();

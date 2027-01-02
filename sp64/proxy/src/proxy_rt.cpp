@@ -25,6 +25,7 @@
 #include "proxy_report.h"   // issue 3521 (D119, D120, D122): the local error report
 #include "proxy_crash_filter.h"  // ticket 0419: the chained exception filter (exe-crash.txt)
 #include "proxy_civ5save.h"   // vp64 patch (2026-11-30): the save-body prefetch (Civ5Split/Civ5Inflate)
+#include "proxy_save_body.h"
 #include "proxy_queue_guard.h"   // ticket 0492: the UI queue guard's counters in the end lines and the report
 #include "proxy_luaexec.h"       // ticket 0805: the Lua values of this image made inert at the orderly shutdown
 #include "proxy_thread_stop.h"   // ticket 0820: the vpipc monitor's stop under the loader lock
@@ -1149,10 +1150,7 @@ static void ProbeRecord(FDataStream* s, const uint8_t* data, uint32_t give)
 // The engine stream is still advanced by exactly what the DLL consumed at the end of each session (StreamInRet), so the
 // engine's own reads of it stay in step. A miss (no save, a body that does not match) leaves the exact path.
 static const uint32_t kSaveAheadBytes = 256u << 10;
-// vp64 patch (2026-11-30, position awareness): `advanced` is how far the engine stream itself has been moved (by
-// reading and discarding; it cannot be positioned), `served` the furthest byte of the body handed out. Reads are
-// served at the absolute position the server names, so no cursor is needed and nested calls stay exact.
-struct SaveBody { std::string body; uint64_t advanced; uint64_t served; SaveBody() : advanced(0), served(0) {} };
+typedef ProxySaveBody::Body SaveBody;   // proxy_save_body.h
 static std::map<FDataStream*, SaveBody> g_saveBody;
 static std::map<FDataStream*, int> g_saveBodyTried;
 // The DLL's position in a stream as the proxy knows it: its session's start plus what the last completed calls
@@ -1174,9 +1172,19 @@ static void SaveBodySummary()
 {
 	for (std::map<FDataStream*, SaveBody>::const_iterator it = g_saveBody.begin(); it != g_saveBody.end(); ++it)
 		Log("save body: stream %p: %u bytes in memory, served up to abs %llu, the engine stream advanced to %llu%s",
-		    (void*)it->first, (unsigned)it->second.body.size(), (unsigned long long)it->second.served,
+		    (void*)it->first, (unsigned)it->second.size, (unsigned long long)it->second.served,
 		    (unsigned long long)it->second.advanced,
-		    it->second.served >= it->second.body.size() ? " (the whole body was read)" : "");
+		    it->second.served >= it->second.size ? " (the whole body was read)" : "");
+}
+
+// 2027-01-02: gives the bytes of a body back (the caller holds g_lock). The entry stays, so a later call on the stream
+// still finds its session and position.
+static void SaveBodyFree(FDataStream* s, SaveBody& b, const char* why)
+{
+	if (b.freed) return;
+	b.Free();
+	Log("SaveBody: stream %p: %u bytes given back (%s; served up to abs %llu, the engine stream advanced to %llu)",
+	    (void*)s, (unsigned)b.size, why, (unsigned long long)b.served, (unsigned long long)b.advanced);
 }
 
 // vp64 patch (2026-11-30): a save load begins at ICvGame1::Read(FDataStream &) -- the reset itself and its hook are at
@@ -1242,15 +1250,16 @@ static bool SaveBodyAttach(FDataStream* s, std::string& why)
 		why = w;
 		return false;
 	}
-	if (g_saveBody.size() >= 2)   // memory: one body is 38 MB; two of them are the cap
+	int buffered = 0;
+	for (std::map<FDataStream*, SaveBody>::const_iterator it = g_saveBody.begin(); it != g_saveBody.end(); ++it)
+		if (!it->second.freed) ++buffered;
+	if (buffered >= 2)   // memory: one body is 38 MB; two of them are the cap
 	{
 		why = "two save bodies are already buffered";
 		return false;
 	}
 	SaveBody& b = g_saveBody[s];
-	b.body.swap(body);
-	b.served = 0;
-	b.advanced = got;            // the prefix read moved the engine stream
+	b.Attach(body, got, GetTickCount());   // the prefix read moved the engine stream
 	Log("SaveBody: stream %p: save %s, body %u bytes: the pulls are served from memory at the position the server "
 	    "names (read-ahead %u; the prefix took %u bytes)", (void*)s, path.c_str(), (unsigned)b.body.size(),
 	    (unsigned)kSaveAheadBytes, got);
@@ -1281,7 +1290,21 @@ bool ServeStreamRead(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch
 		if (sb != g_saveBody.end())
 		{
 			SaveBody& b = sb->second;
-			const uint32_t avail = absPos < b.body.size() ? (uint32_t)(b.body.size() - absPos) : 0;
+			b.lastRead = GetTickCount();
+			if (b.freed && absPos < b.size)
+			{
+				// Not expected: the body was given back before the DLL had read all of it (SaveBodyUpkeep's idle rule).
+				// The engine stream stands at b.advanced, so a read that goes on there is still exact; no read-ahead.
+				std::vector<uint8_t> block;
+				const uint32_t got = ProxySaveBody::ReadFreed(*s, b, absPos, n, block);
+				static int s_iLate = 0;
+				if (s_iLate++ < 16)
+					LogErr("StreamRead: stream %p: abs %u is read after the save body was given back (the engine stream is at "
+					       "%llu): %u of %u bytes", (void*)s, absPos, (unsigned long long)b.advanced, got, n);
+				ret.bytes(&block[0], got);
+				return true;
+			}
+			const uint32_t avail = b.Left(absPos);
 			const uint32_t give = wantReq < avail ? wantReq : avail;
 			// vp64 patch (2026-11-30, position awareness): the server appends at the end of what was already served,
 			// so a request that does not land exactly there means the DLL's reads jumped (a seek, or a wrong start).
@@ -3601,21 +3624,8 @@ void StreamInRet(vpipc::Reader& r, FDataStream& s)
 				if (sb != g_saveBody.end())
 				{
 					SaveBody& b = sb->second;
-					const uint64_t target = (uint64_t)se.start + se.consumed;
-					if (target > b.advanced)
-					{
-						static uint8_t scratch[65536];
-						uint64_t left = target - b.advanced;
-						while (left)
-						{
-							const uint32_t chunk = (uint32_t)(left < sizeof(scratch) ? left : sizeof(scratch));
-							uint32_t got = 0;
-							try { got = s.ReadIt(chunk, scratch); } catch (...) { got = 0; }
-							if (!got) break;
-							b.advanced += got;
-							left -= got;
-						}
-					}
+					ProxySaveBody::Advance(s, b, (uint64_t)se.start + se.consumed);
+					if (b.AllRead()) SaveBodyFree(&s, b, "the DLL has read all of it");
 					return;
 				}
 				// issue 2500: exact pulls leave the engine stream where the DLL left it. With read-ahead (vp64
@@ -4182,6 +4192,20 @@ std::string SaveUserDir()
 	return SaveBodyUserDir();
 }
 
+unsigned long long SaveBodyUpkeep()
+{
+	Lock l(g_lock);
+	unsigned long long held = 0;
+	for (std::map<FDataStream*, SaveBody>::iterator it = g_saveBody.begin(); it != g_saveBody.end(); ++it)
+	{
+		SaveBody& b = it->second;
+		if (!b.freed && b.Idle(GetTickCount()))
+			SaveBodyFree(it->first, b, "no read for 30 s and the game runs");
+		held += b.body.size();
+	}
+	return held;
+}
+
 void SaveLoadBegin(FDataStream& s)
 {
 	unsigned bodyBytes = 0;
@@ -4191,7 +4215,7 @@ void SaveLoadBegin(FDataStream& s)
 		std::map<FDataStream*, SaveBody>::iterator sb = g_saveBody.find(&s);
 		if (sb != g_saveBody.end())
 		{
-			bodyBytes = (unsigned)sb->second.body.size();
+			bodyBytes = (unsigned)sb->second.size;
 			g_saveBody.erase(sb);
 			dropped = true;
 		}

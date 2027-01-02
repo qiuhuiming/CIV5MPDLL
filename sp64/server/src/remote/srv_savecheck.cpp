@@ -1,5 +1,5 @@
 // srv_savecheck.cpp - vp64 patch (2026-12-17): the pure part of the server's post-save check (srv_savecheck.h).
-// Check, 1 MB engine retry, 64-bit self-save, warn. No server dependency beyond srv_civ5save.cpp + zlib.
+// Check, 64 KB engine retry, 64-bit self-save, warn. No server dependency beyond srv_civ5save.cpp + zlib.
 #include "srv_savecheck.h"
 #include "srv_civ5save.h"
 #ifndef WIN32_LEAN_AND_MEAN
@@ -97,7 +97,7 @@ bool ReadFileW(const wchar_t* wszPath, std::string& data)
 	return got == (size_t)n;
 }
 
-// vp64 patch (2026-12-17): the checks run in order (1 = the engine's file, 2 = the 1 MB retry's, 3 = the 64-bit
+// vp64 patch (2026-12-17): the checks run in order (1 = the engine's file, 2 = the 64 KB retry's, 3 = the 64-bit
 // self-saved file) and a later one is reached only when the earlier one failed. Each mode therefore forces every
 // check up to its own: "second" has to fail check 1 too, or it would never be reached; "third" fails all three.
 bool ForcedFail(const std::string& mode, int attempt)
@@ -463,9 +463,9 @@ void After(const Hooks& hooks, const std::wstring& wstrUserDir, const char* what
 		              .c_str());
 		return;
 	}
-	hooks.log(Fmt("save check: %s: %s FAILED: %s; retrying with 1 MB chunks", what, u8path1.c_str(), why1.c_str())
+	hooks.log(Fmt("save check: %s: %s FAILED: %s; retrying with 64 KB chunks", what, u8path1.c_str(), why1.c_str())
 	              .c_str());
-	hooks.setChunk(1u << 20);
+	hooks.setChunk(64u << 10);   // below the default (240 KB, srv_rt.cpp StreamOutChunkBytes)
 	const unsigned long long retryStart = FileTimeNow();
 	redo(pCtx);
 	hooks.setChunk(0);
@@ -487,12 +487,12 @@ void After(const Hooks& hooks, const std::wstring& wstrUserDir, const char* what
 	const std::string u8path2 = ToUtf8(path2);
 	if(ok2)
 	{
-		hooks.log(Fmt("save check: %s: retry with 1 MB chunks OK: %s: body %llu bytes in %u piece(s)", what,
+		hooks.log(Fmt("save check: %s: retry with 64 KB chunks OK: %s: body %llu bytes in %u piece(s)", what,
 		              u8path2.c_str(), bytes2, pieces2)
 		              .c_str());
 		return;
 	}
-	hooks.log(Fmt("save check: %s: retry with 1 MB chunks FAILED: %s: %s; writing the save in the 64-bit server",
+	hooks.log(Fmt("save check: %s: retry with 64 KB chunks FAILED: %s: %s; writing the save in the 64-bit server",
 	              what, u8path2.c_str(), why2.c_str())
 	              .c_str());
 	SelfSaveAndWarn(hooks, what, path2, why2, mode);

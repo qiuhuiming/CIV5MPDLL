@@ -26,6 +26,7 @@
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_leaderscene.h"
 #include "proxy_pacing.h"
+#include "proxy_memory.h"
 #include "proxy_u8.h"  // ticket 0920
 #include <stdio.h>
 #include <string.h>
@@ -286,6 +287,11 @@ void BeforeUpdate()
 	ProxyLuaExec::Poll();
 	ProxyUiBridgeRt::OnUpdate();  // issue 0178: the Lua bridge's heartbeat (no Lua here; proxy_ui_bridge_rt.h)
 	ProxyLeaderScene::OnUpdate();  // ticket 0381: 3D leader scenes for majors above slot 21 (proxy_leaderscene.h)
+	{
+		// 2027-01-02: the 32-bit game's memory (proxy_memory.h): a loaded save's bytes are given back, one line a minute
+		char line[512];
+		if (ProxyMemory::OnUpdate(ProxyRt::SaveBodyUpkeep(), line, sizeof(line))) Log("%s", line);
+	}
 	TestSlotPoll();  // issue 2805: one flag test unless test_slot_poll= is set and honoured
 }
 

@@ -38,6 +38,7 @@
 #include "proxy_ui_bridge.h"
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_uidraw.h"
+#include "proxy_memory.h"
 #include "proxy_livereload.h"   // ticket 0586
 namespace ProxyCombatHold  // proxy_combat_hold.cpp (ticket 4773, route S): its drop runs in the bridge's frame hook
 {
@@ -275,7 +276,7 @@ void Init()
 	UiBridge::SetFrameHook(ProxyMinimapFog::FrameHook);
 	// Ticket 0586: the EXE's ice and coast waves after a live terrain change (proxy_livereload.h). Always set: it does
 	// nothing until server.exe makes its section (live terrain on), and costs one section look every 60 frames until then.
-	ProxyLiveReload::Hooks lh = { LogLine };
+	ProxyLiveReload::Hooks lh = { LogLine, ProxyMemory::ReloadMustWait };
 	ProxyLiveReload::SetHooks(lh);
 	UiBridge::SetFrameLuaHook(ProxyLiveReload::OnFrame);
 	// TEST ONLY: the live negative test of the loud failure (report + popup); never set by the product or the installer.

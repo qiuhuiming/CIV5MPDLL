@@ -448,7 +448,7 @@ namespace
 	};
 	thread_local std::vector<StreamUse> t_streamIn;
 
-	// Out stream of a DLL -> engine call (vp64 patch 2026-12-17): an out stream is sent in 4 MB chunks while the DLL
+	// Out stream of a DLL -> engine call (vp64 patch 2026-12-17): an out stream is sent in chunks while the DLL
 	// writes it. StreamOut() used to return an FMemoryStream that held the whole save body (84 MB, doubling to 128 MB;
 	// 192 MB at the last grow) and StreamOutRet() copied it again into a std::string and the IPC reply. Under memory
 	// pressure that threw std::bad_alloc in FMemoryStream::WriteIt before any byte reached the proxy. Here every open
@@ -517,9 +517,11 @@ namespace
 		uint32_t m_chunks;
 	};
 	// vp64 patch (2026-12-17): an override for the next saves (0 = default): SetStreamOutChunk writes it. The server's
-	// post-save check (srv_savecheck.cpp) sets 1 MB for a retry and restores 0 after it, in this process.
+	// post-save check (srv_savecheck.cpp) sets 64 KB for a retry and restores 0 after it, in this process.
 	volatile LONG s_lStreamOutChunkOverride = 0;
-	// VPPROXY_STREAM_OUT_CHUNK overrides the chunk size in bytes (64 KB to 64 MB); the default is 4 MB.
+	// VPPROXY_STREAM_OUT_CHUNK overrides the chunk size in bytes (64 KB to 64 MB). The default, 240 KB, fits with its
+	// header in the channel's data area (256 KB, vpipc.h dataBytes), so the 32-bit game needs no buffer for it. With 4 MB
+	// every save needed one free block of 4 MB there, and two games of 2027-01-02 ended because there was none.
 	uint32_t StreamOutChunkBytes()
 	{
 		const LONG overrideN = InterlockedCompareExchange(&s_lStreamOutChunkOverride, 0, 0);
@@ -528,7 +530,7 @@ namespace
 		static uint32_t s_n = 0;
 		if(!s_n)
 		{
-			s_n = 4u << 20;
+			s_n = 240u << 10;
 			char b[32] = {};
 			const DWORD n = GetEnvironmentVariableA("VPPROXY_STREAM_OUT_CHUNK", b, sizeof(b));
 			if(n > 0 && n < sizeof(b))
@@ -781,8 +783,8 @@ uint32_t StreamOpen(const uint8_t* p, uint32_t n)
 	return id;
 }
 
-// vp64 patch (2026-12-17): the out-stream chunk override (0 restores the default: 4 MB or VPPROXY_STREAM_OUT_CHUNK),
-// set by the server's post-save check (srv_savecheck.cpp) around its 1 MB retry.
+// vp64 patch (2026-12-17): the out-stream chunk override (0 restores the default: 240 KB or VPPROXY_STREAM_OUT_CHUNK),
+// set by the server's post-save check (srv_savecheck.cpp) around its 64 KB retry.
 void SetStreamOutChunk(uint32_t n)
 {
 	InterlockedExchange(&s_lStreamOutChunkOverride, (LONG)n);

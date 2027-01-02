@@ -2730,7 +2730,7 @@ void WriteRaiseTable(FILE* report)
 // inside ICvGame1::Update: no epoch mirror can answer then; unknown = local answers off or kRt_LuaIndex), calls,
 // seconds (the server's handler time: decode, the DLL's C function, encode; the round trip adds the transit of
 // kRt_LuaCall, proxy-calls.tsv against vpproxy-calls.tsv), bytes_in, bytes_out, us_per_call, would_hit (calls the
-// proxy marked: with lua_mirror=0 the UI-Lua mirror would have answered them; with lua_mirror=1 and local_verify=1 they
+// proxy marked: with lua_mirror=shadow the UI-Lua mirror would have answered them; with lua_mirror=1 and local_verify=1 they
 // are the verifying reads of mirror hits; the hits themselves never reach the server).
 void WriteLuaCallTable(FILE* report)
 {
@@ -3115,7 +3115,7 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 		const long long ldE2 = LdNow();
 		const LuaCallScope luaCallScope(statId, ctx->chan, args.cursor(), args.remaining());  // ticket 0422
 		// Issue 2805: bits 30-31 of the nargs word carry the proxy's phase (see LuaStatAdd), bit 29 that the UI-Lua
-		// mirror would have answered this call (lua_mirror=0) or that it is the verifying read of a mirror hit
+		// mirror would have answered this call (lua_mirror=shadow) or that it is the verifying read of a mirror hit
 		// (lua_mirror=1, local_verify=1); the count is below 2^29.
 		const uint32_t nWord = args.u32();
 		const uint32_t n = nWord & 0x1FFFFFFFu;
